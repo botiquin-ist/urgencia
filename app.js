@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.7.0';
+const VERSION = '2.7.1';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -95,7 +95,7 @@ const fmtQ = q => (Number.isInteger(q) ? String(q) : String(+q.toFixed(2)).repla
 
 /* Los turnos siempre se reciben a las 08:00 (Turno Largo) y a las 20:00 (Turno Noche). */
 const CAMBIO_DIA = '08:00', CAMBIO_NOCHE = '20:00';
-LS.del('cambioDia'); LS.del('cambioNoche'); // versiones anteriores permitían cambiarlo por equipo
+LS.del('cambioDia'); LS.del('cambioNoche'); LS.del('personal'); // versiones anteriores permitían cambiarlo por equipo
 function turnoActual(d = new Date()) {
   const o = LS.get('adelanto', null);   // turno recibido antes de la hora
   if (o && d.getTime() < o.hasta) return { fecha: o.fecha, turno: o.turno, antes: o.desde };
@@ -125,7 +125,7 @@ const S = {
   turnoRx: ahora.turno,
   filtro: 'todos', q: '',
   cat: LS.get('cat', null) || CATALOGO_BASE,
-  personal: LS.get('personal', []),
+  personal: [],   // la lista de personal solo la recibe el administrador (clave maestra)
   maestro: null, mcfg: null, ctrl: null, ctrlHist: null, gtoken: null, duenoDe: null, dueno: false,   // clave maestra y su configuración: solo en memoria, nunca se guardan en el equipo
   cv: LS.get('cv', -1),
   srv: LS.get('srv', {}),       // fecha -> movimientos confirmados por el servidor
@@ -243,6 +243,7 @@ async function localApi(action, p) {
       if (p.user && !db.personal.includes(p.user)) { db.personal.push(p.user); db.cv++; }
       return ret({ items: db.cat, personal: db.personal });
     case 'catalog': return ret({ items: db.cat, personal: db.personal });
+    case 'getPersonal': return ret({ personal: db.personal });
     case 'getIngresos': return ret({ ingresos: db.ing || [] });
     case 'getConfig': return ret({ cfg: Object.assign({ correos: '', horaReporte: '8:40', alertas: true, fijo: 'correo del maestro', automatico: true, ultimo: '', error: '' }, db.cfg) });
     case 'sync': {
@@ -326,7 +327,6 @@ async function sincronizar() {
 async function cargarCatalogo() {
   const r = await api('catalog');
   if (r.items && r.items.length) { S.cat = r.items; LS.set('cat', S.cat); }
-  S.personal = r.personal || []; LS.set('personal', S.personal);
   S.cv = r.cv; LS.set('cv', S.cv);
   invalidar();
 }
@@ -1014,7 +1014,7 @@ function vMas() {
       ${esInstalada() ? '' : m('instalar', 'teal', SVG.down, 'Instalar en el celular', 'Queda como app con ícono')}
     </div>
     ${esDuenoControlados() ? `<div class="group">${m('ctrl', 'red', SVG.box, 'Medicamentos controlados', 'Caja fuerte · solo tú')}</div>` : ''}
-    <div class="group">${m('maestro', 'indigo', SVG.lock, 'Administración maestra', S.maestro ? 'Abierta en este equipo' : 'Reporte, correos, claves y personal')}</div>
+    <div class="group">${m('maestro', 'indigo', SVG.lock, 'Administración maestra', S.maestro ? 'Abierta en este equipo' : 'Solo el administrador')}</div>
     <div class="group">${m('ajustes', 'gray', SVG.gear, 'Ajustes', REMOTE ? 'Horario de turnos y conexión' : 'Modo demostración')}</div>
     <p class="gf" style="text-align:center">Botiquín Urgencia ${VERSION}</p>`;
 }
@@ -1412,7 +1412,7 @@ function vMaestro() {
     <div style="height:22px"></div>
     ${gh('Claves')}
     <div class="group tight">${campo('clvEquipo', 'Clave inicial', 'Dejar igual')}${campo('clvAdmin', 'Clave de encargado', 'Dejar igual')}${campo('clvMaestra', 'Clave maestra', 'Dejar igual')}</div>
-    ${gf('Escribe solo las que quieras cambiar. Inicial: la que usa cada persona nueva hasta poner la suya (mín. 4). Encargado: medicamentos y personal (mín. 6). Maestra: solo tú (mín. 8).')}
+    ${gf('Escribe solo las que quieras cambiar. Inicial: la que usa cada persona nueva hasta poner la suya (mín. 4). Encargado: lista de medicamentos (mín. 6). Maestra: solo tú (mín. 8).')}
     <div class="stack" style="margin-top:12px"><button class="btn big" data-act="clvSave">Guardar claves</button><button class="btn big" data-act="mSalir">Cerrar administración maestra</button></div>
     ${REMOTE ? '' : gf('En modo demostración no se envían correos ni se usan claves.')}`;
 }
@@ -1779,7 +1779,7 @@ function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.c
 
 function elegirResponsable(turno) {
   const actual = dia(S.fecha).resp[turno]?.name || '';
-  modal(`Responsable del ${TURNOS[turno]}`, `<label class="fld"><span>Nombre y apellido</span><input id="respIn" list="respList" value="${esc(actual || S.user)}" autocomplete="off"><datalist id="respList">${S.personal.map(p => `<option value="${esc(p)}">`).join('')}</datalist></label>`, [
+  modal(`Responsable del ${TURNOS[turno]}`, `<label class="fld"><span>Nombre y apellido</span><input id="respIn" value="${esc(actual || S.user)}" autocomplete="off"></label>`, [
     { label: 'Cancelar' },
     { label: 'Guardar', cls: 'primary', fn: () => { const v = $('#respIn').value.trim().replace(/\s+/g, ' '); if (v.length < 3) return false; asignar(turno, v); } }
   ]);
@@ -1945,13 +1945,13 @@ document.addEventListener('click', async ev => {
       if (act === 'persDel') lista.splice(+b.dataset.n, 1);
       else { const v = $('#persNew').value.trim().replace(/\s+/g, ' '); if (v.length < 2) return toast('Escribe el nombre'); lista.push(v); }
       if (!S.maestro) { S.masSub = 'maestro'; render(); break; }
-      try { await api('savePersonal', { maestro: S.maestro, personal: lista }); await cargarCatalogo(); toast('Personal actualizado'); render(); } catch (e) { toast(e.message, 4000); }
+      try { await api('savePersonal', { maestro: S.maestro, personal: lista }); S.personal = (await api('getPersonal', { maestro: S.maestro })).personal || []; toast('Personal actualizado'); render(); } catch (e) { toast(e.message, 4000); }
       break;
     }
     case 'mEntrar': {
       const clave = ($('#mClave').value || '').trim();
       if (REMOTE && !clave) return toast('Escribe la clave maestra');
-      try { S.mcfg = (await api('getConfig', { maestro: clave, entrada: true })).cfg; S.maestro = clave || 'demo'; S.ingresos = null; S.musers = (await api('getUsuarios', { maestro: S.maestro })).usuarios; render(); } catch (e) { toast(e.message, 4000); }
+      try { S.mcfg = (await api('getConfig', { maestro: clave, entrada: true })).cfg; S.maestro = clave || 'demo'; S.ingresos = null; S.personal = (await api('getPersonal', { maestro: S.maestro })).personal || []; S.musers = (await api('getUsuarios', { maestro: S.maestro })).usuarios; render(); } catch (e) { toast(e.message, 4000); }
       break;
     }
     case 'recibirAntes': recibirAntes(); break;
@@ -1979,7 +1979,7 @@ document.addEventListener('click', async ev => {
       break;
     }
     case 'mReset': try { await api('restablecerClave', { maestro: S.maestro, nombre: b.dataset.n }); S.musers = (await api('getUsuarios', { maestro: S.maestro })).usuarios; toast('Vuelve a la clave inicial'); render(); } catch (e) { toast(e.message, 4000); } break;
-    case 'mSalir': S.maestro = null; S.mcfg = null; S.ctrl = null; S.ingresos = null; S.masSub = null; render(); break;
+    case 'mSalir': S.maestro = null; S.mcfg = null; S.ctrl = null; S.ingresos = null; S.personal = []; S.musers = null; S.masSub = null; render(); break;
     case 'ingAct': S.ingresos = null; render(); break;
     case 'ingF': S.ingF = b.dataset.v; { const l = $('#ingLista'); if (l) l.innerHTML = ingLista(); } document.querySelectorAll('[data-act=ingF]').forEach(x => x.classList.toggle('on', x === b)); break;
     case 'ctrlEntrar': {
@@ -2083,7 +2083,7 @@ function mostrarLogin(msg = '') {
   $('#loginClaveWrap').hidden = !REMOTE;
   $('#loginClave').value = ''; $('#loginClave').placeholder = S.clave ? 'Guardada en este equipo' : 'Primera vez: la clave inicial';
   $('#olvide').hidden = !REMOTE;
-  $('#loginNames').innerHTML = S.personal.map(p => `<option value="${esc(p)}">`).join('');
+  $('#loginNames').innerHTML = '';   // sin sugerencias de nombres: la lista de personal es solo del administrador
   $('#loginErr').textContent = msg;
   setTimeout(() => $('#loginName').focus(), 50);
 }
@@ -2097,7 +2097,6 @@ $('#loginBtn').onclick = async () => {
   try {
     const r = await api('hello'); LS.set('ultAbrir', Date.now());
     LS.set('user', S.user); LS.set('clave', S.clave);
-    S.personal = r.personal || []; LS.set('personal', S.personal);
     if (r.items?.length) { S.cat = r.items; LS.set('cat', S.cat); }
       S.cv = r.cv; LS.set('cv', S.cv);
     $('#login').hidden = true; invalidar(); render(); programarSync(0);
