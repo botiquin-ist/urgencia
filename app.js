@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.6.0';
+const VERSION = '2.6.1';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -1061,7 +1061,7 @@ function dzLista() {
 }
 function dzListaHtml() {
   const z = S.dz, chips = [['', 'Todos'], ['b', 'Botiquín'], ['c', 'Carro de paro']].concat(esDuenoControlados() ? [['k', 'Caja fuerte']] : []);
-  return `<div class="search" style="margin-bottom:10px">${SVG.lupa}<input id="dzQ" type="search" placeholder="Buscar medicamento" value="${esc(z.q)}" autocomplete="off"></div>
+  return `<div class="search" style="margin-bottom:10px">${SVG.lupa}<input id="dzQ" type="search" placeholder="Buscar medicamento" value="${esc(z.q)}" autocomplete="off"><button class="dz-x" data-act="dzLimpiarQ" aria-label="Borrar búsqueda">${SVG.x}</button></div>
     <div class="opts scroll dz-chips">${chips.map(([k, t]) => `<button class="${z.filtro === k ? 'on' : ''}" data-act="dzSet" data-k="filtro" data-v="${k}">${t}</button>`).join('')}</div>
     <div id="dzLista">${dzListaItems()}</div>`;
 }
@@ -1089,10 +1089,11 @@ function dzFichaHtml(x) {
   } else dosisHtml = x.d.map(([i, t]) => sec(esc(i), t)).join('') + verif(x.ver, x.f);
   const calc = x.a == null ? '' : z.ped ? (P && P.kg ? dzCalcHtml(x) : '') : dzCalcHtml(x);
   const inf = z.ped ? (P && P.inf && x.inf ? dzInfHtml(x) : '') : (x.inf ? dzInfHtml(x) : '');
-  return `<button class="btn plain sm dz-volver" data-act="dzSel" data-n="">${SVG.chevL}Todos los medicamentos</button>
+  return `<div class="dz-top"><button class="btn plain sm dz-volver" data-act="dzSel" data-n="">${SVG.chevL}Todos</button><button class="btn sm dz-nueva" data-act="dzNueva">${SVG.lupa}Borrar y nueva búsqueda</button></div>
     <div class="group"><div class="row"><div class="grow"><div class="t b dz-nom">${esc(x.n)}</div><div class="s">${esc(x.p)}</div><div class="dz-tags">${dzTags(x)}</div></div></div>
       ${dosisHtml}${sec('Dilución y administración', x.dil)}${sec('Riñón', x.renal)}${sec('Precauciones', x.ojo)}</div>
-    ${calc}${inf}`;
+    ${calc}${inf}
+    <div class="stack dz-fin"><button class="btn" data-act="dzNueva">${SVG.lupa}Borrar y hacer nueva búsqueda</button></div>`;
 }
 
 /* ---------- Cálculo de dosis → ml / ampollas / comprimidos ---------- */
@@ -1180,7 +1181,8 @@ function dzGoteoHtml() {
     <div class="row calc-row"><div class="lbl">Preparación</div><div class="row-flex dz-in">${dzIn('ga', 'cantidad')}<select class="dz-sel" data-k="gu" aria-label="Unidad">${['mg', 'mcg', 'UI', 'mEq'].map(u => `<option ${z.gu === u ? 'selected' : ''}>${u}</option>`).join('')}</select><span class="muted">en</span>${dzIn('gv', 'ml')}<span class="muted">ml</span></div></div>
     <div class="row calc-row"><div class="lbl">Dosis</div><div class="row-flex dz-in">${dzIn('gd', '0')}<select class="dz-sel" data-k="gdu" aria-label="Unidad de dosis">${DZ_DU.map(u => `<option ${z.gdu === u ? 'selected' : ''}>${u}</option>`).join('')}</select></div></div>
     <div class="row calc-row"><div class="lbl">Peso (si la dosis es por kilo)</div><div class="row-flex dz-in">${dzIn('peso', '—')}<span class="muted">kg</span></div></div>
-    <div class="row calc-row" id="dzGenRes">${dzInfRes(z.gu, z.gdu, z.ga, z.gv, z.gd, z.peso, null)}</div></div>`;
+    <div class="row calc-row" id="dzGenRes">${dzInfRes(z.gu, z.gdu, z.ga, z.gv, z.gd, z.peso, null)}</div></div>
+  <div class="stack dz-fin"><button class="btn" data-act="dzNueva" data-v="got">${SVG.x}Borrar y calcular de nuevo</button></div>`;
 }
 function dzGotRes() {
   const z = S.dz, vol = dzNum(z.vol), t = dzNum(z.t);
@@ -1209,6 +1211,7 @@ function dzPacHtml() {
     <div class="row calc-row"><div class="lbl">Edad y sexo</div><div class="row-flex dz-in">${dzIn('edad', '—', '64px')}<span class="muted">años</span>${dzSeg('sexo', [['H', 'Hombre'], ['M', 'Mujer']])}</div></div>
     <div class="row calc-row"><div class="lbl">Creatinina (para la función renal)</div><div class="row-flex dz-in">${dzIn('crea', '—')}<span class="muted">mg/dl</span></div></div>
     <div class="row calc-row" id="dzPacRes">${dzPacRes()}</div></div>
+    <div class="stack dz-fin"><button class="btn" data-act="dzNueva" data-v="pac">${SVG.x}Borrar datos del paciente</button></div>
     ${gf('Estos datos no se guardan: se borran al cerrar la app. Fórmulas: IMC; peso ideal de Devine; peso ajustado = ideal + 0,4 × (real − ideal); superficie de Mosteller; Cockcroft-Gault.')}`;
 }
 function dzPacRes() {
@@ -1230,6 +1233,14 @@ function dzRefrescar() {
   const x = dzSelX(), set = (id, f) => { const el = $('#' + id); if (el) el.innerHTML = f(); };
   if (x) { set('dzRes', () => dzCalcRes(x)); if (x.inf) { const i = Object.assign({}, x.inf, S.dz.ped && x.ped ? x.ped.inf : {}); set('dzInfRes', () => dzInfRes(x.u, i.du, S.dz.ia, S.dz.iv, S.dz.id, S.dz.peso, i)); } }
   set('dzGotRes', dzGotRes); set('dzGenRes', () => dzInfRes(S.dz.gu, S.dz.gdu, S.dz.ga, S.dz.gv, S.dz.gd, S.dz.peso, null)); set('dzPacRes', dzPacRes);
+}
+function dzNueva(que) {
+  const z = dzEstado(), campos = que === 'got' ? ['vol', 't', 'ga', 'gv', 'gd', 'peso'] : que === 'pac' ? ['peso', 'talla', 'edad', 'crea'] : ['q', 'filtro', 'dosis', 'id', 'peso', 'edad'];
+  campos.forEach(k => { z[k] = ''; });
+  if (!que) { z.sel = null; z.porKg = false; z.tab = 'med'; }
+  render(); window.scrollTo(0, 0);
+  toast(que === 'pac' ? 'Datos del paciente borrados' : que === 'got' ? 'Goteo borrado' : 'Listo para una nueva búsqueda');
+  if (!que) setTimeout(() => { const q = $('#dzQ'); if (q) q.focus(); }, 60);
 }
 function dzElegir(n) {
   const z = dzEstado(), x = (S.dosis || []).find(e => e.n === n);
@@ -1817,6 +1828,8 @@ document.addEventListener('click', async ev => {
     case 'dzPed': { const z = dzEstado(); z.ped = !z.ped; z.dosis = ''; render(); break; }
     case 'dzUsar': { S.dz.dosis = b.dataset.v; const i = document.querySelector('.dz-n[data-k="dosis"]'); if (i) i.value = b.dataset.v; dzRefrescar(); break; }
     case 'dzRecargar': S.dosis = null; render(); break;
+    case 'dzNueva': dzNueva(b.dataset.v || ''); break;
+    case 'dzLimpiarQ': { S.dz.q = ''; const q = $('#dzQ'); if (q) { q.value = ''; q.focus(); } const l = $('#dzLista'); if (l) l.innerHTML = dzListaItems(); break; }
     case 'rxTerminar': { const c = S.rxCurso; S.rxCurso = null; toast(c ? `Receta${c.ref ? ' N° ' + c.ref : ''} lista · ${pl(c.items.length, 'medicamento')}` : 'Receta lista'); render(); break; }
     case 'rxDel': {
       const r = dia(S.fecha).rx.get(b.dataset.id), it = itemPorId(r.item);
