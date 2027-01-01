@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.1.2';
+const VERSION = '2.3.0';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -93,9 +93,12 @@ const n0 = v => (v == null ? '—' : String(v));
 const sign = n => (n > 0 ? '+' + n : String(n));
 const fmtQ = q => (Number.isInteger(q) ? String(q) : String(+q.toFixed(2)).replace('.', ','));
 
+/* Los turnos siempre se reciben a las 08:00 (Turno Largo) y a las 20:00 (Turno Noche). */
+const CAMBIO_DIA = '08:00', CAMBIO_NOCHE = '20:00';
+LS.del('cambioDia'); LS.del('cambioNoche'); // versiones anteriores permitían cambiarlo por equipo
 function turnoActual(d = new Date()) {
   const mins = d.getHours() * 60 + d.getMinutes();
-  const a = hm(LS.get('cambioDia', CFG.cambioDia)), b = hm(LS.get('cambioNoche', CFG.cambioNoche));
+  const a = hm(CAMBIO_DIA), b = hm(CAMBIO_NOCHE);
   if (mins < a) { const y = new Date(d); y.setDate(y.getDate() - 1); return { fecha: ymd(y), turno: 'N' }; }
   return { fecha: ymd(d), turno: mins < b ? 'L' : 'N' };
 }
@@ -118,13 +121,14 @@ const S = {
   filtro: 'todos', q: '',
   cat: LS.get('cat', null) || CATALOGO_BASE,
   personal: LS.get('personal', []),
-  cfg: LS.get('scfg', { correos: '' }),
+  maestro: null, mcfg: null,   // clave maestra y su configuración: solo en memoria, nunca se guardan en el equipo
   cv: LS.get('cv', -1),
   srv: LS.get('srv', {}),       // fecha -> movimientos confirmados por el servidor
   pending: LS.get('pending', []),
   sync: { st: REMOTE ? 'idle' : 'demo', msg: '' },
   rxSel: null, rxQ: '', calc: null, masSub: null, catEdit: null, days: null
 };
+LS.del('scfg'); // versiones anteriores guardaban los correos en el equipo
 
 /* =====================================================================
    Cálculo del día a partir de los movimientos
@@ -227,8 +231,9 @@ async function localApi(action, p) {
   switch (action) {
     case 'hello':
       if (p.user && !db.personal.includes(p.user)) { db.personal.push(p.user); db.cv++; }
-      return ret({ items: db.cat, personal: db.personal, cfg: db.cfg });
-    case 'catalog': return ret({ items: db.cat, personal: db.personal, cfg: db.cfg });
+      return ret({ items: db.cat, personal: db.personal });
+    case 'catalog': return ret({ items: db.cat, personal: db.personal });
+    case 'getConfig': return ret({ cfg: Object.assign({ correos: '', horaReporte: '8:40', alertas: true, fijo: 'correo del maestro', automatico: true, ultimo: '', error: '' }, db.cfg) });
     case 'sync': {
       const ids = new Set(db.ops.map(o => o.id));
       for (const o of p.ops || []) if (!ids.has(o.id)) db.ops.push({ ...o, sts: new Date().toISOString() });
@@ -240,6 +245,7 @@ async function localApi(action, p) {
     case 'saveCatalog': db.cat = p.items; db.cv++; return ret({});
     case 'savePersonal': db.personal = p.personal; db.cv++; return ret({});
     case 'saveConfig': db.cfg = p.cfg; db.cv++; return ret({});
+    case 'saveClaves': return ret({});
     case 'sendReport': return ret({ msg: 'En modo demostración no se envían correos.' });
   }
   throw new Error('Acción desconocida');
@@ -291,7 +297,6 @@ async function cargarCatalogo() {
   const r = await api('catalog');
   if (r.items && r.items.length) { S.cat = r.items; LS.set('cat', S.cat); }
   S.personal = r.personal || []; LS.set('personal', S.personal);
-  if (r.cfg) { S.cfg = r.cfg; LS.set('scfg', S.cfg); }
   S.cv = r.cv; LS.set('cv', S.cv);
   invalidar();
 }
@@ -386,6 +391,8 @@ function render() {
   const tab = S.view === 'planilla' ? 'resumen' : S.view;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.view === tab));
   $('#fechaTxt').textContent = fechaCorta(S.fecha);
+  const ta = turnoActual(), ti = $('#turnoIco');
+  if (ti) { ti.hidden = S.fecha !== ta.fecha; ti.className = 'ti ' + (ta.turno === 'L' ? 'dia' : 'noche'); ti.innerHTML = ta.turno === 'L' ? SVG.sol : SVG.luna; ti.title = TURNOS[ta.turno]; }
   $('#fechaInput').value = S.fecha;
   $('#hoyBtn').hidden = S.fecha === turnoActual().fecha;
   $('#userChip').textContent = iniciales(S.user) || '·';
@@ -416,8 +423,23 @@ function filaResp(turno) {
 /* ---------- Vista: Inicio ---------- */
 function turnoVista() { const ta = turnoActual(); return S.fecha === ta.fecha ? ta.turno : S.turnoRx; }
 function horarioTurno(t) {
-  const a = LS.get('cambioDia', CFG.cambioDia), b = LS.get('cambioNoche', CFG.cambioNoche);
+  const a = CAMBIO_DIA, b = CAMBIO_NOCHE;
   return t === 'L' ? `${a} a ${b}` : `${b} a ${a}`;
+}
+/* Aviso rojo con cada medicamento descuadrado (se actualiza mientras se cuenta) */
+function avisoDescuadre(fecha, campo, res, max = 6) {
+  if (!res.dif.length) return '';
+  const resp = campo === 'rn' ? dia(fecha).resp.L?.name : dia(addDays(fecha, -1)).resp.N?.name;
+  const turno = campo === 'rn' ? 'Turno Largo' : 'Turno Noche anterior';
+  const cerrado = !!dia(fecha).close[campo];
+  const filas = res.dif.slice(0, max).map(x => `<button class="alerta-r" data-act="verItem" data-campo="${campo}" data-id="${esc(x.it.id)}">
+      <div class="grow"><div class="t">${nom(x.it)}</div><div class="s">${campo === 'rn' ? 'Debía haber' : 'Se entregaron'} ${x.esp} · hay ${x.v}</div></div>
+      <span class="dd" aria-label="${x.d < 0 ? 'Faltan ' + (-x.d) : 'Sobran ' + x.d}">${sign(x.d)}</span></button>`).join('');
+  const mas = res.dif.length > max ? `<button class="alerta-r more" data-act="verDif" data-campo="${campo}"><div class="grow t">Ver los ${res.dif.length}</div>${SVG.chev}</button>` : '';
+  return `<section class="alerta" role="alert">
+    <div class="alerta-h"><span class="ic">${SVG.excl}</span><div class="grow"><b>${res.dif.length === 1 ? '1 medicamento descuadrado' : res.dif.length + ' medicamentos descuadrados'}</b>
+      <span>Corresponde al ${turno}${resp ? ' · ' + esc(resp) : ''}. ${cerrado ? 'Ya se avisó por correo.' : 'Vuelve a contar antes de cerrar.'}</span></div></div>
+    ${filas}${mas}</section>`;
 }
 function vInicio() {
   const t = turnoVista(), campo = t === 'L' ? 'rl' : 'rn', d = dia(S.fecha);
@@ -427,10 +449,13 @@ function vInicio() {
   const { dif, bajo } = res;
   const paso = (n, estado, tt, ds, attrs) => `<button class="row tap ind" ${attrs}><span class="dot ${estado}">${estado === 'done' ? SVG.check : estado === 'bad' ? SVG.excl : n}</span><div class="grow"><div class="t">${tt}</div><div class="s">${ds}</div></div>${SVG.chev}</button>`;
   let cta = '';
-  if (!contado) cta = `<button class="btn primary big" data-act="contarAhora" data-campo="${campo}">${res.contados ? `Seguir contando · faltan ${res.total - res.contados}` : 'Empezar a contar'}</button>`;
+  if (!contado) cta = res.contados && res.contados >= res.total
+    ? `<button class="btn primary big" data-act="ir" data-v="conteo" data-campo="${campo}">Revisar y cerrar el conteo</button>`
+    : `<button class="btn primary big" data-act="contarAhora" data-campo="${campo}">${res.contados ? `Seguir contando · faltan ${res.total - res.contados}` : 'Empezar a contar'}</button>`;
   else if (!entregado) cta = `<button class="btn primary big" data-act="ir" data-v="recetas" data-t="${t}">Registrar receta</button>`;
   main().innerHTML = `
     ${lt(`${saludo}${S.user ? ', ' + esc(primerNombre(S.user)) : ''}`, `${t === 'L' ? SVG.sol : SVG.luna}${TURNOS[t]} · ${horarioTurno(t)}`)}
+    ${avisoDescuadre(S.fecha, campo, res, 4)}
     ${cta ? `<div class="stack">${cta}</div>` : ''}
     <div class="group">${filaResp(t)}</div>
     ${gh('Pasos del turno')}
@@ -443,8 +468,7 @@ function vInicio() {
         entregado ? `Entregado a las ${fmtHora(d.close[t].ts)} por ${esc(primerNombre(d.close[t].by))}` : 'Al terminar, cierra el turno',
         entregado ? 'data-act="ir" data-v="resumen"' : `data-act="entregarDesdeInicio" data-t="${t}"`)}
     </div>
-    ${dif.length || bajo.length ? `${gh('Avisos')}<div class="group">
-      ${dif.length ? filaMenu('ir', 'data-v="resumen"', 'red', SVG.excl, `${pl(dif.length, 'descuadre')} al recibir`, `Corresponde al ${t === 'N' ? 'Turno Largo' : 'Turno Noche anterior'}`) : ''}
+    ${bajo.length ? `${gh('Avisos')}<div class="group">
       ${bajo.length ? filaMenu('ir', 'data-v="resumen"', 'yellow', SVG.box, `Reponer ${pl(bajo.length, 'medicamento')}`, bajo.slice(0, 3).map(x => nom(x.it)).join(', ') + (bajo.length > 3 ? '…' : '')) : ''}
     </div>` : ''}`;
 }
@@ -478,7 +502,8 @@ function vConteo() {
     if (low) est.push(`<span class="low-t">Bajo stock</span>`);
     const g = grupo(it.pres);
     if (!grupos.has(g)) grupos.set(g, []);
-    grupos.get(g).push(`<div class="row it ${low ? 'low' : ''} ${cerrado ? 'locked' : ''}" data-id="${esc(it.id)}">
+    const fl = S.flash && S.flash.id === it.id && Date.now() < S.flash.hasta ? 'flash' : '';
+    grupos.get(g).push(`<div class="row it ${low ? 'low' : ''} ${cerrado ? 'locked' : ''} ${fl}" data-id="${esc(it.id)}">
       <div class="grow"><div class="t">${low ? `<mark>${nom(it)}</mark>` : nom(it)}</div>
         <div class="s"><span>${esp != null ? `Debería haber ${esp}` : `Stock ideal ${it.stock}`}</span>${est.join('')}</div></div>
       <div class="ctl">
@@ -504,6 +529,7 @@ function vConteo() {
     ${cerrado ? '' : `<div class="stack">${faltan
       ? `<button class="btn primary big" data-act="guia">${res.contados ? `Seguir uno a uno · faltan ${faltan}` : 'Contar uno a uno'}</button>`
       : `<button class="btn primary big" data-act="cerrar">Cerrar conteo</button>`}</div>`}
+    ${avisoDescuadre(S.fecha, campo, res)}
     <div class="toolbar">
       <div class="search">${SVG.lupa}<input id="q" type="search" placeholder="Buscar" value="${esc(S.q)}" autocomplete="off"></div>
       <div class="chips">${[['todos', 'Todos'], ['pend', 'Pendientes'], ['dif', 'Descuadres'], ['bajo', 'Bajo stock']].map(([k, l]) => `<button data-act="filtro" data-f="${k}" class="${S.filtro === k ? 'on' : ''}">${l}<b>${cuenta[k]}</b></button>`).join('')}</div>
@@ -524,6 +550,12 @@ function guardarConteo(id, valor) {
   if (v !== '' && Number(v) === actual) return;
   const it = itemPorId(id);
   registrar('count', { k: campo, item: id, val: v === '' ? '' : Number(v), desc: `${CONTEOS[campo].corto}: ${it.nom} = ${v === '' ? '(borrado)' : v}` });
+  if (v === '') return;
+  const f = filaCompleta(S.fecha, id), dif = campo === 'rl' ? f.difL : f.difN;
+  if (campo === 'rn' ? dif : dif < 0) {
+    toast(`⚠ ${lindo(it.nom)}: ${dif < 0 ? 'falta' + (dif < -1 ? 'n ' : ' ') + (-dif) : 'sobra' + (dif > 1 ? 'n ' : ' ') + dif}`, 3500);
+    try { navigator.vibrate && navigator.vibrate([80, 60, 80]); } catch (e) { /* sin vibración */ }
+  }
 }
 
 /* ---------- Contar uno a uno ---------- */
@@ -556,7 +588,8 @@ function guiaInfo(it, v) {
   const out = [];
   if (v !== '' && v != null) {
     const n = Number(v), dif = esp == null ? null : n - esp;
-    if (dif) out.push(S.campo === 'rl' && dif > 0 ? `<span class="tag info">Repuesto ${sign(dif)}</span>` : `<span class="tag bad">Descuadre ${sign(dif)}</span>`);
+    if (dif && S.campo === 'rl' && dif > 0) out.push(`<div class="gwarn info">Repuesto: hay ${dif} más de lo entregado</div>`);
+    else if (dif) out.push(`<div class="gwarn bad">${SVG.excl}<span>No cuadra: ${dif < 0 ? `falta${dif < -1 ? 'n' : ''} ${-dif}` : `sobra${dif > 1 ? 'n' : ''} ${dif}`}<small>Debería haber ${esp}. Cuenta otra vez antes de seguir.</small></span></div>`);
     else if (esp != null) out.push('<span class="tag ok">Cuadra</span>');
     if (n < it.stock) out.push(`<span class="tag low">Bajo stock · faltan ${it.stock - n}</span>`);
   }
@@ -765,9 +798,8 @@ function vMas() {
   if (sub === 'hist') return vHist();
   if (sub === 'cat') return vCatalogo();
   if (sub === 'pers') return vPersonal();
-  if (sub === 'correo') return vCorreo();
+  if (sub === 'maestro') return vMaestro();
   if (sub === 'ajustes') return vAjustes();
-  if (sub === 'claves') return vClaves();
   const m = (k, color, icon, t, s) => filaMenu('sub', `data-sub="${k}"`, color, icon, t, s);
   main().innerHTML = `
     ${lt('Más')}
@@ -782,11 +814,10 @@ function vMas() {
     </div>
     ${gh('Encargados')}
     <div class="group">
-      ${m('correo', 'blue', SVG.mail, 'Correos y alertas', S.cfg.correos ? esc(S.cfg.correos) : 'Sin correos configurados')}
       ${m('cat', 'green', SVG.pill, 'Medicamentos', `${activos().length} en la lista`)}
       ${m('pers', 'orange', SVG.people, 'Personal', pl(S.personal.length, 'persona'))}
-      ${m('claves', 'indigo', SVG.lock, 'Claves de acceso', 'Cambiar la clave para entrar')}
     </div>
+    <div class="group">${m('maestro', 'indigo', SVG.lock, 'Administración maestra', S.maestro ? 'Abierta en este equipo' : 'Reporte diario, correos y claves')}</div>
     <div class="group">${m('ajustes', 'gray', SVG.gear, 'Ajustes', REMOTE ? 'Horario de turnos y conexión' : 'Modo demostración')}</div>
     <p class="gf" style="text-align:center">Botiquín Urgencia ${VERSION}</p>`;
 }
@@ -838,49 +869,48 @@ function vPersonal() {
     <div class="stack" style="margin-top:12px"><button class="btn big" data-act="persAdd">Agregar</button></div>
     ${gf('Las personas se agregan solas al ingresar. Cambiar la lista requiere la clave de encargado.')}`;
 }
-function vCorreo() {
-  main().innerHTML = volver('Correos y alertas') + `
-    ${gh('Destinatarios')}
-    <div class="group tight"><div class="row"><input class="rin" id="cfgCorreos" value="${esc(S.cfg.correos || '')}" placeholder="correo@ejemplo.cl, otro@ejemplo.cl" style="text-align:left;width:100%" inputmode="email" autocomplete="off" aria-label="Correos de los encargados"></div></div>
-    ${gf('Separa varios correos con coma.')}
-    <div style="height:22px"></div>
-    ${gh('Envíos automáticos')}
+function vMaestro() {
+  const clave = `<div class="group tight"><label class="row"><div class="grow t">Clave maestra</div><input id="mClave" type="password" class="rin" placeholder="Requerida" autocomplete="off"></label></div>`;
+  if (!S.maestro) {
+    main().innerHTML = volver('Administración maestra') + `
+      ${clave}
+      <div class="stack" style="margin-top:16px"><button class="btn primary big" data-act="mEntrar">Entrar</button></div>
+      ${gf('Solo para el usuario maestro. Aquí se configuran el reporte diario, los correos y las claves. Los encargados no tienen acceso.')}`;
+    setTimeout(() => $('#mClave')?.focus(), 50);
+    return;
+  }
+  const c = S.mcfg || {};
+  const campo = (id, t, ph) => `<label class="row"><div class="grow t">${t}</div><input id="${id}" class="rin" placeholder="${ph}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>`;
+  main().innerHTML = volver('Administración maestra', 'Solo tú ves esta sección') + `
+    ${gh('Reporte diario automático')}
     <div class="group tight">
-      <label class="row"><div class="grow"><div class="t">Reporte diario</div><div class="s">Planilla del día anterior</div></div>
-        <span class="mini"><select id="cfgHora" aria-label="Hora del reporte">${[7, 8, 9, 10, 12, 18, 21].map(h => `<option value="${h}" ${String(S.cfg.horaReporte || '9') === String(h) ? 'selected' : ''}>${pad(h)}:00</option>`).join('')}</select></span></label>
+      <div class="row"><div class="grow"><div class="t">Se envía siempre a</div><div class="s">${esc(c.fijo || '')}</div></div><span class="tag ok">Fijo</span></div>
+      <label class="row"><div class="grow"><div class="t">Hora de envío</div><div class="s">Todos los días, con la planilla del día anterior (Google lo envía ±15 min)</div></div>
+        <span class="mini"><select id="cfgHora" aria-label="Hora del reporte">${['7', '8', '8:40', '9', '10', '12', '18', '21'].map(h => `<option value="${h}" ${String(c.horaReporte || '8:40') === h ? 'selected' : ''}>${pad(+h.split(':')[0])}:${h.split(':')[1] || '00'}</option>`).join('')}</select></span></label>
       <label class="row"><div class="grow"><div class="t">Alerta de descuadre</div><div class="s">Al cerrar un conteo con diferencias, indica el turno responsable</div></div>
-        <input type="checkbox" class="switch" id="cfgAlerta" ${S.cfg.alertas === false ? '' : 'checked'}></label>
+        <input type="checkbox" class="switch" id="cfgAlerta" ${c.alertas === false ? '' : 'checked'}></label>
+      <div class="row"><div class="grow"><div class="t">Estado</div><div class="s">${c.automatico ? 'Programado todos los días' : 'Se programa en la próxima conexión'}${c.ultimo ? ' · Último: ' + esc(c.ultimo) : ''}</div>${c.error ? `<div class="s" style="color:var(--red)">Error: ${esc(c.error)}</div>` : ''}</div></div>
     </div>
+    ${gh('Otros correos (opcional)')}
+    <div class="group tight"><div class="row"><input class="rin" id="cfgCorreos" value="${esc(c.correos || '')}" placeholder="correo@ejemplo.cl, otro@ejemplo.cl" style="text-align:left;width:100%" inputmode="email" autocomplete="off" aria-label="Otros correos"></div></div>
+    ${gf('Reciben también el reporte y las alertas. Separa varios con coma.')}
+    <div class="stack" style="margin-top:12px"><button class="btn primary big" data-act="cfgSave">Guardar</button><button class="btn big" data-act="reporteAhora">Enviar reporte de este día ahora</button></div>
     <div style="height:22px"></div>
-    <div class="group tight"><label class="row"><div class="grow t">Clave de encargado</div><input id="admClave" type="password" class="rin" placeholder="Requerida" autocomplete="off"></label></div>
-    <div class="stack" style="margin-top:16px"><button class="btn primary big" data-act="cfgSave">Guardar</button><button class="btn big" data-act="reporteAhora">Enviar reporte de este día ahora</button></div>
-    ${REMOTE ? '' : gf('En modo demostración no se envían correos.')}`;
-}
-function vClaves() {
-  const campo = (id, t, ph, extra = '') => `<label class="row"><div class="grow t">${t}</div><input id="${id}" class="rin" placeholder="${ph}" autocomplete="off" autocapitalize="off" spellcheck="false" ${extra}></label>`;
-  main().innerHTML = volver('Claves de acceso') + `
-    ${gh('Clave del equipo')}
-    <div class="group tight">${campo('clvEquipo', 'Nueva clave', 'Mínimo 4 caracteres')}</div>
-    ${gf('La usa todo el personal para entrar. Al cambiarla, los demás equipos la pedirán de nuevo la próxima vez que se conecten.')}
-    <div style="height:22px"></div>
-    ${gh('Clave de encargado')}
-    <div class="group tight">${campo('clvAdmin', 'Nueva clave', 'Dejar igual', 'type="password"')}</div>
-    ${gf('Opcional. Mínimo 6 caracteres y distinta a la del equipo.')}
-    <div style="height:22px"></div>
-    <div class="group tight"><label class="row"><div class="grow t">Clave de encargado actual</div><input id="admClave" type="password" class="rin" placeholder="Requerida" autocomplete="off"></label></div>
-    <div class="stack" style="margin-top:16px"><button class="btn primary big" data-act="clvSave">Guardar claves</button></div>
-    ${REMOTE ? '' : gf('En modo demostración no se usan claves.')}`;
-  setTimeout(() => $('#clvEquipo')?.focus(), 50);
+    ${gh('Claves')}
+    <div class="group tight">${campo('clvEquipo', 'Clave del equipo', 'Dejar igual')}${campo('clvAdmin', 'Clave de encargado', 'Dejar igual')}${campo('clvMaestra', 'Clave maestra', 'Dejar igual')}</div>
+    ${gf('Escribe solo las que quieras cambiar. Equipo: todo el personal (mín. 4). Encargado: medicamentos y personal (mín. 6). Maestra: solo tú (mín. 8).')}
+    <div class="stack" style="margin-top:12px"><button class="btn big" data-act="clvSave">Guardar claves</button><button class="btn big" data-act="mSalir">Cerrar administración maestra</button></div>
+    ${REMOTE ? '' : gf('En modo demostración no se envían correos ni se usan claves.')}`;
 }
 function vAjustes() {
   main().innerHTML = volver('Ajustes') + `
     ${gh('Horario de turnos')}
     <div class="group tight">
-      <label class="row"><div class="grow t">Inicio Turno Largo</div><input id="ajD" type="time" class="rin" value="${LS.get('cambioDia', CFG.cambioDia)}"></label>
-      <label class="row"><div class="grow t">Inicio Turno Noche</div><input id="ajN" type="time" class="rin" value="${LS.get('cambioNoche', CFG.cambioNoche)}"></label>
+      <div class="row"><span class="sq orange">${SVG.sol}</span><div class="grow t">Turno Largo</div><span class="v" style="font-size:15px">${CAMBIO_DIA} a ${CAMBIO_NOCHE}</span></div>
+      <div class="row"><span class="sq indigo">${SVG.luna}</span><div class="grow t">Turno Noche</div><span class="v" style="font-size:15px">${CAMBIO_NOCHE} a ${CAMBIO_DIA}</span></div>
     </div>
-    ${gf('El Turno Noche usa la planilla del día en que empieza: a las 03:00 se sigue anotando en la de ayer.')}
-    <div class="stack" style="margin-top:12px"><button class="btn big" data-act="ajGuardar">Guardar horario</button></div>
+    ${gf('La app cambia de turno sola a las 08:00 y a las 20:00. El Turno Noche usa la planilla del día en que empieza: a las 03:00 se sigue anotando en la de ayer.')}
+    <div style="height:22px"></div>
     ${gh('Conexión')}
     <div class="group tight"><div class="row"><span class="sq ${REMOTE ? 'green' : 'gray'}">${SVG.cloud}</span><div class="grow"><div class="t">${REMOTE ? 'Conectado' : 'Modo demostración'}</div><div class="s">${REMOTE ? 'Los datos se comparten con todo el equipo' : 'Los datos quedan solo en este equipo'}</div></div></div>
       ${CFG.api ? '' : `<div class="row"><input id="ajApi" class="rin" value="${esc(LS.get('api', ''))}" placeholder="URL del servidor (termina en /exec)" style="text-align:left;width:100%"></div>`}</div>
@@ -973,11 +1003,6 @@ function pedirClave(titulo, fn) {
   setTimeout(() => $('#clvIn')?.focus(), 50);
 }
 
-async function adminAccion(fn) {
-  const clave = ($('#admClave')?.value || '').trim();
-  if (REMOTE && !clave) { toast('Escribe la clave de encargado'); return; }
-  try { await fn(clave); await cargarCatalogo(); return true; } catch (e) { toast(e.message, 4000); return false; }
-}
 
 /* ---------- Eventos ---------- */
 document.addEventListener('click', async ev => {
@@ -999,6 +1024,14 @@ document.addEventListener('click', async ev => {
     case 'entregarDesdeInicio': S.view = 'recetas'; S.turnoRx = b.dataset.t; render(); entregarTurno(); break;
     case 'campo': S.campo = b.dataset.campo; S.filtro = 'todos'; render(); window.scrollTo(0, 0); break;
     case 'filtro': S.filtro = b.dataset.f; render(); break;
+    case 'verDif': S.view = 'conteo'; S.campo = b.dataset.campo; S.guia = null; S.filtro = 'dif'; S.q = ''; render(); window.scrollTo(0, 0); break;
+    case 'verItem': {
+      S.view = 'conteo'; S.campo = b.dataset.campo; S.guia = null; S.filtro = 'todos'; S.q = ''; render();
+      S.flash = { id: b.dataset.id, hasta: Date.now() + 3000 }; render(); setTimeout(renderSeguro, 3100);
+      const el2 = [...document.querySelectorAll('.it')].find(x => x.dataset.id === b.dataset.id);
+      if (el2) el2.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      break;
+    }
     case 'soyyo': asignar(b.dataset.turno, S.user); break;
     case 'resp': elegirResponsable(b.dataset.turno); break;
     case 'cerrar': cerrarConteo(); break;
@@ -1062,27 +1095,38 @@ document.addEventListener('click', async ev => {
       });
       break;
     }
+    case 'mEntrar': {
+      const clave = ($('#mClave').value || '').trim();
+      if (REMOTE && !clave) return toast('Escribe la clave maestra');
+      try { S.mcfg = (await api('getConfig', { maestro: clave })).cfg; S.maestro = clave || 'demo'; render(); } catch (e) { toast(e.message, 4000); }
+      break;
+    }
+    case 'mSalir': S.maestro = null; S.mcfg = null; S.masSub = null; render(); break;
     case 'cfgSave': {
       const cfg = { correos: $('#cfgCorreos').value.trim(), horaReporte: $('#cfgHora').value, alertas: $('#cfgAlerta').checked };
       const malos = cfg.correos.split(/[,;\s]+/).filter(Boolean).filter(c => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(c));
       if (malos.length) return toast('Correo no válido: ' + malos[0], 4000);
-      if (await adminAccion(clave => api('saveConfig', { admin: clave, cfg }))) { toast('Guardado'); render(); }
+      try { await api('saveConfig', { maestro: S.maestro, cfg }); S.mcfg = (await api('getConfig', { maestro: S.maestro })).cfg; toast('Guardado'); render(); } catch (e) { toast(e.message, 4000); }
       break;
     }
     case 'clvSave': {
-      const equipo = $('#clvEquipo').value.trim(), nuevaAdmin = $('#clvAdmin').value.trim();
-      if (equipo.length < 4) return toast('La clave del equipo debe tener al menos 4 caracteres', 4000);
+      const equipo = $('#clvEquipo').value.trim(), nuevaAdmin = $('#clvAdmin').value.trim(), nuevaMaestra = $('#clvMaestra').value.trim();
+      if (!equipo && !nuevaAdmin && !nuevaMaestra) return toast('Escribe al menos una clave nueva');
+      if (equipo && equipo.length < 4) return toast('La clave del equipo debe tener al menos 4 caracteres', 4000);
       if (nuevaAdmin && nuevaAdmin.length < 6) return toast('La clave de encargado debe tener al menos 6 caracteres', 4000);
-      if (nuevaAdmin && nuevaAdmin === equipo) return toast('La clave de encargado debe ser distinta a la del equipo', 4000);
+      if (nuevaMaestra && nuevaMaestra.length < 8) return toast('La clave maestra debe tener al menos 8 caracteres', 4000);
       if (!REMOTE) return toast('En modo demostración no se usan claves');
-      if (await adminAccion(async clave => { await api('saveClaves', { admin: clave, equipo, nuevaAdmin }); S.clave = equipo; LS.set('clave', equipo); })) {
-        modal('Claves actualizadas', `<p>La nueva clave del equipo es <b>${esc(equipo)}</b>.</p><p>Entrégala al personal: los demás equipos la pedirán al conectarse.</p>${nuevaAdmin ? '<p>La clave de encargado también cambió.</p>' : ''}`, [{ label: 'Listo', cls: 'primary' }]);
-        S.masSub = ''; render();
-      }
+      try {
+        await api('saveClaves', { maestro: S.maestro, equipo, nuevaAdmin, nuevaMaestra });
+        if (equipo) { S.clave = equipo; LS.set('clave', equipo); }
+        if (nuevaMaestra) S.maestro = nuevaMaestra;
+        const txt = [equipo && `Equipo: <b>${esc(equipo)}</b> (entrégala al personal; los demás equipos la pedirán al conectarse)`, nuevaAdmin && `Encargado: <b>${esc(nuevaAdmin)}</b>`, nuevaMaestra && 'Maestra: cambiada (guárdala bien)'].filter(Boolean).map(t => `<p>${t}</p>`).join('');
+        modal('Claves actualizadas', txt, [{ label: 'Listo', cls: 'primary' }]);
+        render();
+      } catch (e) { toast(e.message, 4000); }
       break;
     }
-    case 'reporteAhora': try { const r = await api('sendReport', { fecha: S.fecha }); toast(r.msg || 'Reporte enviado', 4000); } catch (e) { toast(e.message, 4000); } break;
-    case 'ajGuardar': LS.set('cambioDia', $('#ajD').value || CFG.cambioDia); LS.set('cambioNoche', $('#ajN').value || CFG.cambioNoche); toast('Horario guardado'); break;
+    case 'reporteAhora': try { const r = await api('sendReport', { maestro: S.maestro, fecha: S.fecha }); toast(r.msg || 'Reporte enviado', 4000); } catch (e) { toast(e.message, 4000); } break;
     case 'ajApi': { const v = $('#ajApi').value.trim(); if (v && !/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(v)) return toast('La URL debe terminar en /exec', 4000); LS.set('api', v); LS.del('srv'); LS.del('cv'); location.reload(); break; }
     case 'demoCargar': cargarEjemplo(); break;
     case 'demoBorrar': modal('Borrar datos de demostración', '<p>Se borrarán todos los registros guardados en este equipo.</p>', [{ label: 'Cancelar' }, { label: 'Borrar', cls: 'danger fill', fn: () => { ['db', 'srv', 'pending', 'cv'].forEach(k => LS.del(k)); location.reload(); } }]); break;
@@ -1153,8 +1197,7 @@ $('#loginBtn').onclick = async () => {
     LS.set('user', S.user); LS.set('clave', S.clave);
     S.personal = r.personal || []; LS.set('personal', S.personal);
     if (r.items?.length) { S.cat = r.items; LS.set('cat', S.cat); }
-    if (r.cfg) { S.cfg = r.cfg; LS.set('scfg', S.cfg); }
-    S.cv = r.cv; LS.set('cv', S.cv);
+      S.cv = r.cv; LS.set('cv', S.cv);
     $('#login').hidden = true; invalidar(); render(); programarSync(0);
   } catch (e) {
     Object.assign(S, prev);
@@ -1189,6 +1232,25 @@ setSync(REMOTE ? 'idle' : 'demo');
 render();
 if (!S.user || (REMOTE && !S.clave)) mostrarLogin(); else programarSync(0);
 setInterval(() => { if (document.visibilityState === 'visible') programarSync(0); }, 15000);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') programarSync(0); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { vigilarTurno(); programarSync(0); } });
+
+/* Cambio de turno automático a las 08:00 y 20:00, aunque la app quede abierta */
+let turnoKey = (t => t.fecha + t.turno)(turnoActual());
+function vigilarTurno() {
+  const t = turnoActual(), k = t.fecha + t.turno;
+  if (k === turnoKey) return;
+  const a = document.activeElement;
+  if (S.guia || $('#modal').open || (a && main().contains(a) && a.matches('input,select,textarea'))) return; // no interrumpir: se revisa en 20 s
+  const antes = turnoKey.slice(0, 10); turnoKey = k;
+  if (!S.user || S.fecha !== antes) { render(); return; } // estaba mirando otro día: no se mueve
+  S.fecha = t.fecha; S.campo = t.turno === 'L' ? 'rl' : 'rn'; S.turnoRx = t.turno; S.filtro = 'todos'; S.q = ''; S.rxSel = null; S.calc = null;
+  if (S.view === 'mas' || S.view === 'planilla') S.view = 'inicio';
+  invalidar(); render(); programarSync(50);
+  const C = t.turno === 'L' ? 'rl' : 'rn', contado = !!dia(S.fecha).close[C];
+  modal(`Empezó el ${TURNOS[t.turno]}`, `<p class="turno-cambio ${t.turno === 'L' ? 'dia' : 'noche'}">${t.turno === 'L' ? SVG.sol : SVG.luna}<span>${horarioTurno(t.turno)}</span></p>
+    <p>${contado ? 'El conteo de este turno ya está cerrado.' : 'Recibe el turno contando los medicamentos del botiquín.'}</p>`,
+    contado ? [{ label: 'Listo', cls: 'primary' }] : [{ label: 'Después' }, { label: 'Empezar a contar', cls: 'primary', fn: () => { setTimeout(() => { S.view = 'conteo'; S.campo = C; LS.set('view', 'conteo'); iniciarGuia(); }); } }]);
+}
+setInterval(vigilarTurno, 20000);
 window.addEventListener('online', () => programarSync(0));
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -365,3 +365,29 @@ table.t td.n,table.t th.n{text-align:right;font-variant-numeric:tabular-nums}
 @media (max-width:560px){.it.locked .grow{flex:1 1 0}.it.locked .ctl{margin-left:0}}
 .guia .gnm,.lt h1{text-wrap:balance}
 .toast{width:max-content;max-width:min(380px,calc(100% - 32px))}
+
+/* ---------- 2.3: turno en la barra, aviso de descuadre ---------- */
+.datepick .ti{display:grid;place-items:center;margin-right:6px}
+.datepick .ti svg{width:16px;height:16px}
+.ti.dia{color:var(--orange)} .ti.noche{color:#5856d6}
+.alerta{background:var(--card);border-radius:var(--r);overflow:hidden;margin-bottom:22px;box-shadow:inset 0 0 0 1.5px var(--red-dot)}
+.alerta-h{display:flex;align-items:center;gap:12px;padding:14px 16px;background:var(--red-bg)}
+.alerta-h .ic{width:34px;height:34px;border-radius:50%;background:var(--red-dot);color:#fff;display:grid;place-items:center;flex:0 0 auto}
+.alerta-h .ic svg{width:18px;height:18px}
+.alerta-h b{display:block;font-size:17px;color:var(--red);line-height:1.25}
+.alerta-h span{display:block;font-size:14px;color:var(--ink2);margin-top:2px;line-height:1.35}
+.alerta-r{display:flex;align-items:center;gap:12px;width:100%;padding:11px 16px;border-top:.5px solid var(--sep);text-align:left;color:inherit;background:none}
+.alerta-r:active{background:var(--fill)}
+.alerta-r .t{font-size:16px;font-weight:600}
+.alerta-r .s{font-size:14px;color:var(--ink2)}
+.alerta-r .dd{min-width:46px;padding:5px 8px;border-radius:10px;background:var(--red-dot);color:#fff;font-size:17px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums}
+.alerta-r.more .t{color:var(--tint);font-weight:600}
+.it.flash,.it.low.flash{background:var(--red-bg);box-shadow:inset 4px 0 0 var(--red-dot);animation:none}
+.gwarn{display:flex;gap:10px;align-items:flex-start;text-align:left;margin:14px auto 4px;padding:12px 14px;border-radius:14px;font-size:18px;font-weight:700;max-width:380px}
+.gwarn svg{width:22px;height:22px;flex:0 0 auto;margin-top:1px}
+.gwarn small{display:block;font-size:14px;font-weight:500;margin-top:3px;opacity:.9}
+.gwarn.bad{background:var(--red-bg);color:var(--red)}
+.gwarn.info{background:var(--blue-bg);color:var(--blue);font-size:16px}
+.turno-cambio{display:flex;align-items:center;gap:10px;font-size:17px!important;font-weight:600}
+.turno-cambio svg{width:28px;height:28px}
+.turno-cambio.dia svg{color:var(--orange)} .turno-cambio.noche svg{color:#5856d6}

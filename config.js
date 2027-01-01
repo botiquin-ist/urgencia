@@ -8,7 +8,6 @@
 window.BOTIQUIN = {
   api: 'https://script.google.com/macros/s/AKfycbwVDhV2rYPXfQcZp42ZrHy22-lz1D1IlPPT2E8ijgsFEuELjdD_JyOzalU8dc94bTj2/exec',
   titulo: 'Botiquín Urgencia',
-  subtitulo: 'Urgencia General · Salvo Providencia',
-  cambioDia: '08:00',   // inicio del Turno Largo
-  cambioNoche: '20:00'  // inicio del Turno Noche
+  subtitulo: 'Urgencia General · Salvo Providencia'
+  // Los turnos son fijos: Turno Largo 08:00 y Turno Noche 20:00 (la app cambia sola)
 };
