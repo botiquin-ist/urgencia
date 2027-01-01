@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.10.0';
+const VERSION = '2.11.0';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -1353,7 +1353,7 @@ function dzTot(x) {
   const d = d0 * (masa ? DZ_MASA[du] / DZ_MASA[u] : 1);
   return porKg ? d * peso : d;
 }
-const dzTieneDil = D => !!(D && (D.sol || D.cmax || D.vmax || D.sinDil || D.pre || D.soloIM));
+const dzTieneDil = D => !!(D && (D.sol || D.cmax || D.vmax || D.sinDil || D.pre || D.soloIM || D.noDir || D.tmin));
 const dzVel = (r, u) => u === 'mEq' ? `${dzF(r * 60, 1)} mEq por hora` : `${dzF(r, 3)} ${u} por minuto`;
 const dzConc = (c, u) => u === 'mEq' ? `${dzF(c * 1000, 1)} mEq por litro` : `${dzF(c, c >= 10 ? 1 : c >= 1 ? 2 : 3)} ${u} por ml`;
 const DZ_SOLC = { SF: 'suero fisiológico', SG: 'suero glucosado 5 %', RL: 'Ringer lactato', AD: 'agua para inyectables' };
@@ -1377,6 +1377,7 @@ function dzDilEf(x) {
     const [k, sol, ml, min0] = pre;
     let min = min0 || 0;
     if (tot && D.vmax) min = Math.max(min, Math.ceil(tot / D.vmax - 1e-9));
+    if (k !== 'dir' && D.tmin) min = Math.max(min, D.tmin);
     if (min > 60) min = Math.ceil(min / 5) * 5;
     if (k === 'dir') return { k, sol: null, vol: mlDroga, min, conc: mlDroga ? tot / mlDroga : null, mlDroga };
     if (k === 'bolsa') {   // bolsa más grande si la dosis queda muy concentrada; más tiempo si la bomba no alcanza
@@ -1410,7 +1411,10 @@ function dzDilChecks(x, ef) {
     if (dzNum(z.dmin) != null && !(ef.min > 0)) h.push(['unidad', 'Revisa los minutos', 'Los minutos deben ser mayores que cero']);
   }
   if (ef.sol) h.push(dzSolCheck(D.sol, ef.sol, ef.k === 'bolsa' ? ef.bolsa : ef.vol));
-  if (ef.k === 'dir' && D.sol && !D.pre) h.push(['max', 'No se pasa directo', 'Este medicamento se diluye antes de pasarlo']);
+  const sinDiluir = ef.k === 'dir' || (ef.k === 'man' && ef.vol > 0 && ef.mlDroga != null && ef.vol <= ef.mlDroga * 1.2 + 1e-9);
+  if (D.noDir && sinDiluir) h.push(['max', 'No se pasa en bolo', D.noDir]);
+  else if (ef.k === 'dir' && D.sol && !D.pre) h.push(['max', 'No se pasa directo', 'Este medicamento se diluye antes de pasarlo']);
+  else if (D.dmin && ef.k !== 'dir' && !ef.nino && !(z.ped && peso > 0 && peso < 20) && ef.vol > 0 && ef.vol + 1e-9 < D.dmin) h.push(['alto', 'Poco diluido', `Son ${dzF(ef.vol, 0)} ml: diluye en al menos ${D.dmin} ml`]);
   if (ef.k === 'man' && ef.vol > 0 && ef.mlDroga != null && ef.vol + 1e-9 < ef.mlDroga) h.push(['unidad', 'Revisa los ml', `El volumen total (${dzF(ef.vol, 1)} ml) es menor que lo que sacas de la ampolla (${dzF(ef.mlDroga, 2)} ml). Escribe el volumen total de la mezcla`]);
   else if (ef.k === 'jer' && ef.mlDroga != null && ef.mlDroga > ef.vol + 1e-9) h.push(['unidad', 'No cabe en la jeringa', `La dosis son ${dzF(ef.mlDroga, 2)} ml: no cabe en ${dzF(ef.vol, 0)} ml. Usa otra forma`]);
   else if (ef.conc != null && D.cmax && ef.conc > D.cmax * (1 + 1e-6)) h.push(['max', 'Muy concentrado', `Queda a ${dzConc(ef.conc, u)}; el máximo es ${dzConc(D.cmax, u)}. Diluye en al menos ${dzF(Math.ceil(tot / D.cmax - 1e-9), 0)} ml`]);
@@ -1419,6 +1423,7 @@ function dzDilChecks(x, ef) {
     const r = tot / ef.min;
     if (D.vmax && r > D.vmax * (1 + 1e-6)) h.push(['max', 'Muy rápido', `Pasa a ${dzVel(r, u)}; el máximo es ${dzVel(D.vmax, u)}. Pásalo en al menos ${dzF(Math.ceil(tot / D.vmax - 1e-9), 0)} min`]);
     else if (D.vmax) h.push(['ok', '', `Velocidad: ${dzVel(r, u)} (máx ${dzVel(D.vmax, u)})`]);
+    if (D.tmin && !sinDiluir && ef.min + 1e-9 < D.tmin) h.push(['max', 'Muy rápido', `En ${dzF(ef.min, 0)} min es muy rápido: pásalo en al menos ${D.tmin} min`]);
   }
   if ((ef.k === 'bolsa' || ef.k === 'jer' || ef.k === 'man') && ef.vol > 0 && ef.min > 0 && ef.vol / ef.min * 60 > 999) h.push(['max', 'Imposible de programar', `Serían ${dzF(ef.vol / ef.min * 60, 0)} ml/h: alarga el tiempo o usa menos volumen`]);
   if (z.ped && peso > 0 && ef.k === 'bolsa' && ef.bolsa > 10 * peso) h.push(['alto', 'Mucho volumen para el peso', `${ef.bolsa} ml son ${dzF(ef.bolsa / peso, 1)} ml/kg: usa una bolsa más chica o la jeringa`]);
@@ -1428,8 +1433,9 @@ function dzDilChecks(x, ef) {
 function dzPreHtml(x) {
   const D = x.dil2, z = S.dz;
   if (!dzTieneDil(D)) return '';
-  if (D.sinDil) return `<div class="row calc-row"><div class="grow">${dzVeredicto('max', 'No se diluye', D.sinDil)}</div></div>`;
-  if (D.soloIM) return `<div class="row calc-row"><div class="grow dz-rango"><b>Vía IM</b><br>${esc(D.soloIM)}</div></div>`;
+  const fte = D.f ? `<div class="s dz-fte">${esc(D.f)}</div>` : '';
+  if (D.sinDil) return `<div class="row calc-row"><div class="grow">${dzVeredicto('max', 'No se diluye', D.sinDil)}${fte}</div></div>`;
+  if (D.soloIM) return `<div class="row calc-row"><div class="grow dz-rango"><b>Vía IM</b><br>${esc(D.soloIM)}${fte}</div></div>`;
   const ops = (D.pre || []).map((p, i) => [String(i), dzPreTit(p, x)]).concat([['otra', D.pre ? 'Otra forma' : 'Escribir cómo']]);
   const sel = D.pre ? (z.dpre === 'otra' ? 'otra' : String(+z.dpre || 0)) : 'otra';
   const man = sel === 'otra' ? `<div class="row-flex dz-in" style="margin-top:8px">${dzSolSel('dsol')}</div>
@@ -1442,11 +1448,13 @@ function dzDilHtml(x) { return dzTieneDil(x.dil2) && !x.dil2.sinDil && !x.dil2.s
 function dzDilSug(x) {
   const D = x.dil2, tot = dzTot(x), p = [];
   if (!dzTieneDil(D) || D.sinDil || D.soloIM) return '';
+  if (D.noDir) p.push('No se pasa en bolo');
   if (D.sol) p.push(`Suero: ${dzSolOk(D.sol)}`);
-  if (tot && D.cmax) p.push(`Diluir en al menos ${dzF(Math.ceil(tot / D.cmax - 1e-9), 0)} ml`);
-  if (tot && D.vmax) p.push(`Pasar en al menos ${dzF(Math.ceil(tot / D.vmax - 1e-9), 0)} min`);
+  const mlMin = Math.max(tot && D.cmax ? Math.ceil(tot / D.cmax - 1e-9) : 0, D.dmin || 0), mMin = Math.max(tot && D.vmax ? Math.ceil(tot / D.vmax - 1e-9) : 0, D.tmin || 0);
+  if (mlMin) p.push(`Diluir en al menos ${dzF(mlMin, 0)} ml`);
+  if (mMin) p.push(`Pasar en al menos ${dzF(mMin, 0)} min`);
   if (D.txt) p.push(D.txt);
-  return p.length ? `<div class="dz-rango"><b>Dilución recomendada</b><br>${p.map(esc).join('<br>')}</div>` : '';
+  return p.length ? `<div class="dz-rango"><b>Dilución recomendada</b><br>${p.map(esc).join('<br>')}${D.f ? `<div class="s dz-fte">${esc(D.f)}</div>` : ''}</div>` : '';
 }
 function dzDilRes(x) { return ''; }
 /* jeringa sugerida y cómo se reparte entre ampollas */
