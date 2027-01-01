@@ -522,3 +522,7 @@ body:has(#cntBar) .toast{bottom:calc(var(--tab) + 84px + env(safe-area-inset-bot
 .dz-nueva{display:inline-flex;align-items:center;gap:6px}
 .dz-nueva svg,.dz-fin .btn svg{width:14px;height:14px}
 .dz-fin{margin:6px 0 18px}
+
+/* 2.6.2 · gramos / mg / mcg */
+.dz-uni{min-width:180px}
+.dz-kg{margin:10px 0 0;width:100%}
