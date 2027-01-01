@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.5.0';
+const VERSION = '2.5.1';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -374,6 +374,8 @@ const SVG = {
 const lt = (t, sub = '', extra = '') => `<header class="lt"><div><h1>${t}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${extra}</header>`;
 const gh = (t, extra = '') => `<div class="gh"><span>${t}</span>${extra ? `<span class="spacer"></span>${extra}` : ''}</div>`;
 const gf = t => `<div class="gf">${t}</div>`;
+// Campo para claves de encargado/maestra: no es type=password para que el celular no rellene solo la clave de entrada guardada
+const campoClave = (id, ph = 'Requerida', val = '') => `<span class="clv"><input id="${id}" type="text" class="rin clv-in" placeholder="${ph}" value="${esc(val)}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore name="x-${id}-${Date.now()}"><button type="button" class="btn sm clv-ver" data-act="verClave" data-for="${id}">Ver</button></span>`;
 const pl = (n, s, p = s + 's') => `${n} ${n === 1 ? s : p}`;
 const iniciales = n => String(n || '').trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase();
 const primerNombre = n => String(n || '').trim().split(/\s+/)[0] || '';
@@ -914,7 +916,7 @@ async function vHist() {
 function vCatalogo() {
   if (!S.catEdit) {
     main().innerHTML = volver('Medicamentos', `${activos().length} en la lista`) + `
-      <div class="group tight"><label class="row"><div class="grow t">Clave de encargado</div><input id="admClave" type="password" class="rin" placeholder="Requerida" autocomplete="off"></label></div>
+      <div class="group tight"><label class="row"><div class="grow t">Clave de encargado</div>${campoClave('admClave')}</label></div>
       <div class="stack" style="margin-top:12px"><button class="btn primary big" data-act="catUnlock">Editar lista</button></div>
       <div class="tw"><table class="t"><thead><tr><th>Código</th><th>Medicamento</th><th>Pres.</th><th class="n">Stock</th><th>Vence</th></tr></thead><tbody>
       ${S.cat.map(i => { const v = i.vence ? porVencer(99999).find(x => x.it.id === i.id) : null; return `<tr style="${i.act === false ? 'opacity:.4' : ''}"><td>${esc(i.cod)}</td><td>${nom(i)}</td><td>${esc(i.pres)}</td><td class="n">${i.stock}</td><td class="${v && v.dias < 0 ? 'bad-t' : v && v.dias <= 30 ? 'low-t' : ''}">${i.vence ? esc(i.vence.split('-').reverse().join('-')) : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
@@ -944,7 +946,7 @@ function vPersonal() {
     ${gf('Las personas se agregan solas al ingresar. Cambiar la lista requiere la clave de encargado.')}`;
 }
 function vMaestro() {
-  const clave = `<div class="group tight"><label class="row"><div class="grow t">Clave maestra</div><input id="mClave" type="password" class="rin" placeholder="Requerida" autocomplete="off"></label></div>`;
+  const clave = `<div class="group tight"><label class="row"><div class="grow t">Clave maestra</div>${campoClave('mClave')}</label></div>`;
   if (!S.maestro) {
     main().innerHTML = volver('Administración maestra') + `
       ${clave}
@@ -1026,7 +1028,7 @@ function vControlados() {
   if (!esDuenoControlados()) { S.masSub = null; return vMas(); }
   if (!S.maestro || !S.ctrl) {
     main().innerHTML = volver('Medicamentos controlados', 'Caja fuerte · solo tú') + `
-      <div class="group tight"><label class="row"><div class="grow t">Clave maestra</div><input id="cClave" type="password" class="rin" placeholder="Requerida" autocomplete="off" value="${S.maestro && S.maestro !== 'demo' ? esc(S.maestro) : ''}"></label></div>
+      <div class="group tight"><label class="row"><div class="grow t">Clave maestra</div>${campoClave('cClave', 'Requerida', S.maestro && S.maestro !== 'demo' ? esc(S.maestro) : '')}</label></div>
       <div class="stack" style="margin-top:16px"><button class="btn primary big" data-act="ctrlEntrar">Entrar</button></div>
       ${gf('Solo tú ves esta sección. Se abre con la clave maestra.')}`;
     if (!S.maestro) setTimeout(() => $('#cClave')?.focus(), 50);
@@ -1369,7 +1371,7 @@ function agregarReceta() {
 }
 function pedirClave(titulo, fn) {
   if (!REMOTE) return fn('');
-  modal(titulo, '<label class="fld"><span>Clave de encargado</span><input id="clvIn" type="password" autocomplete="off"></label>', [
+  modal(titulo, `<label class="fld"><span>Clave de encargado</span>${campoClave('clvIn')}</label>`, [
     { label: 'Cancelar' },
     { label: 'Continuar', cls: 'primary', fn: () => { const c = $('#clvIn').value.trim(); if (!c) return false; setTimeout(() => fn(c)); } }
   ]);
@@ -1506,6 +1508,7 @@ document.addEventListener('click', async ev => {
       try { const r = await api('getControlados', { maestro: clave }); S.maestro = clave || 'demo'; S.ctrl = r.controlados; S.ctrlHist = r.historial; render(); } catch (e) { toast(e.message, 4000); }
       break;
     }
+    case 'verClave': { const i = document.getElementById(b.dataset.for); if (i) { const on = i.classList.toggle('clv-vis'); b.textContent = on ? 'Ocultar' : 'Ver'; i.focus(); } break; }
     case 'ctrlEditar': ctrlEditar(+b.dataset.n); break;
     case 'ctrlAgregar': ctrlEditar(null); break;
     case 'ctrlCorreo': ctrlCorreo(); break;

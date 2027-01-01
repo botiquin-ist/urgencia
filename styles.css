@@ -419,3 +419,10 @@ table.t td.n,table.t th.n{text-align:right;font-variant-numeric:tabular-nums}
 .ctrl-txt{height:auto;padding:10px 12px;font-family:inherit;resize:vertical;line-height:1.4}
 .ctrl-prev{background:#fff;color:#1a202c;border-radius:12px;padding:14px;max-height:280px;overflow:auto;border:1px solid var(--sep,#ddd);font-size:12px}
 .ctrl-prev table{font-size:11px}
+
+/* 2.5.1 · campos de clave sin autocompletar */
+.clv{display:flex;align-items:center;gap:6px;min-width:0}
+.clv-in{-webkit-text-security:disc;text-security:disc;min-width:0}
+.clv-in.clv-vis{-webkit-text-security:none;text-security:none}
+.clv-ver{flex:none}
+.fld .clv .clv-in{flex:1;height:44px;border:0;border-radius:10px;padding:0 12px;background:var(--fill);color:var(--ink);font-size:17px;text-align:left}
