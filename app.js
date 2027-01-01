@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.5.7';
+const VERSION = '2.5.8';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -604,13 +604,13 @@ function vConteo() {
     if (v != null && dif) est.push(campo === 'rl' && dif > 0 ? `<span class="info-t">Repuesto ${sign(dif)}</span>` : `<span class="bad-t">Descuadre ${sign(dif)}</span>`);
     else if (v != null && esp != null) est.push('<span class="ok-t">Cuadra</span>');
     if (low) est.push(`<span class="low-t">Bajo stock</span>`);
-    const rxT = campo === 'rl' ? f.rxL : f.rxN, ahora = v != null && rxT ? v - rxT : null;
+    const turnoC = campo === 'rl' ? 'L' : 'N', sa = stockAhora(it.id, turnoC), rxT = sa.rx, ahora = rxT ? sa.n : null;
     const g = grupo(it.pres);
     if (!grupos.has(g)) grupos.set(g, []);
     const fl = S.flash && S.flash.id === it.id && Date.now() < S.flash.hasta ? 'flash' : '';
     grupos.get(g).push(`<div class="row it ${low ? 'low' : ''} ${cerrado ? 'locked' : ''} ${fl}" data-id="${esc(it.id)}" data-esp="${esp ?? ''}" data-stock="${it.stock}">
       <div class="grow"><div class="t">${low ? `<mark>${nom(it)}</mark>` : nom(it)}</div>
-        <div class="s"><span>${esp != null ? `Debería haber ${esp}` : `Stock ideal ${it.stock}`}</span>${est.join('')}</div><div class="cprog">${progresoItem(v, esp, it.stock, campo)}</div>${ahora != null ? `<div class="ahora"><span class="tag ${ahora < 0 ? 'bad' : ahora < it.stock ? 'low' : 'ok'}">Stock ahora <b>${ahora}</b></span><small>${v} al recibir − ${rxT} en recetas</small></div>` : ''}${chipVence(it)}</div>
+        <div class="s"><span>${esp != null ? `Debería haber ${esp}` : `Stock ideal ${it.stock}`}</span>${est.join('')}</div><div class="cprog">${progresoItem(v, esp, it.stock, campo)}</div>${ahora != null ? `<div class="ahora"><span class="tag ${ahora < 0 ? 'bad' : ahora < it.stock ? 'low' : 'ok'}">Stock ahora <b>${ahora}</b></span><small>${v != null ? `${v} al recibir` : `${sa.base} ${esc(sa.fuente)}`} − ${rxT} en receta${rxT > 1 ? 's' : ''}</small></div>` : ''}${chipVence(it)}</div>
       <div class="ctl">
         ${esp != null && !cerrado ? `<button class="eq ${v === esp ? 'done' : ''}" data-act="eq" data-v="${esp}" aria-label="Coincide: hay ${esp}">Hay ${esp}</button>` : ''}
         <div class="disp"><span class="disp-l">Disponible</span><div class="stepper"><button data-act="dec" aria-label="Restar uno">−</button>
@@ -823,17 +823,32 @@ function vRecetas() {
 function rxStockHtml(it, disp, cant) {
   const q = Number(String(cant ?? '').replace(',', '.')), u = unidad(it.pres);
   if (disp == null) return `<div class="grow s">Sin conteo de este turno: cuenta primero para que la receta descuente del stock.</div>`;
-  if (!(q > 0)) return `<div class="grow"><div class="t">Disponible ahora: <b>${disp}</b> ${esc(u)}</div><div class="s">Al agregar la receta se descuenta sola del stock.</div></div>`;
+  const sa = stockAhora(it.id, S.turnoRx), origen = sa.fuente === 'contado' ? '' : ` · según ${sa.fuente}`;
+  if (!(q > 0)) return `<div class="grow"><div class="t">Disponible ahora: <b>${disp}</b> ${esc(u)}</div><div class="s">Al agregar la receta se descuenta sola del stock${origen}.</div></div>`;
   const queda = disp - q;
   const cls = queda < 0 ? 'bad' : queda < it.stock ? 'low' : 'ok';
   const nota = queda < 0 ? `No alcanza: faltan ${-queda}` : queda < it.stock ? `Quedará bajo el stock ideal (${it.stock})` : 'Stock suficiente';
-  return `<div class="grow"><div class="t">Disponible <b>${disp}</b> − receta <b>${q}</b> = quedarán <b class="${cls}-t">${Math.max(queda, 0)}</b> ${esc(u)}</div><div class="s"><span class="tag ${cls}">${nota}</span></div></div>`;
+  return `<div class="grow"><div class="t">Disponible <b>${disp}</b> − receta <b>${q}</b> = quedarán <b class="${cls}-t">${Math.max(queda, 0)}</b> ${esc(u)}</div><div class="s"><span class="tag ${cls}">${nota}</span>${origen ? `<small class="muted"> ${esc(origen.slice(3))}</small>` : ''}</div></div>`;
 }
-function disponible(id, turno) {
-  const f = dia(S.fecha).m[id]; if (!f) return null;
-  if (turno === 'L') return f.rl == null ? null : f.rl - f.rxL;
-  return f.rn == null ? (f.entD == null ? null : f.entD - f.rxN) : f.rn - f.rxN;
+/* Stock actual de un medicamento en un turno = último stock conocido − recetas del turno.
+   Último stock conocido, en orden: lo contado al recibir el turno → lo que entregó el turno anterior → el stock ideal del botiquín.
+   Así la receta SIEMPRE descuenta al instante, aunque ese medicamento aún no se haya contado. */
+function stockAhora(id, turno) {
+  const f = filaCompleta(S.fecha, id), it = itemPorId(id), rxL = f.rxL || 0, rxN = f.rxN || 0;
+  let base, fuente;
+  if (turno === 'L') {
+    if (f.rl != null) { base = f.rl; fuente = 'contado'; }
+    else if (f.prevEntN != null) { base = f.prevEntN; fuente = 'entregado por el Turno Noche'; }
+    else { base = it.stock; fuente = 'stock ideal (sin contar)'; }
+    return { n: base - rxL, base, fuente, rx: rxL };
+  }
+  if (f.rn != null) { base = f.rn; fuente = 'contado'; }
+  else if (f.rl != null) { base = f.rl - rxL; fuente = 'entregado por el Turno Largo'; }
+  else if (f.prevEntN != null) { base = f.prevEntN - rxL; fuente = 'último conteo'; }
+  else { base = it.stock - rxL; fuente = 'stock ideal (sin contar)'; }
+  return { n: base - rxN, base, fuente, rx: rxN };
 }
+function disponible(id, turno) { return stockAhora(id, turno).n; }
 
 /* ---------- Calculadora de unidades por indicación ---------- */
 const FRECS = [4, 6, 8, 12, 24];
