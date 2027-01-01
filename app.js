@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.5.1';
+const VERSION = '2.5.2';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -514,6 +514,7 @@ function vInicio() {
   main().innerHTML = `
     ${lt(`${saludo}${S.user ? ', ' + esc(primerNombre(S.user)) : ''}`, `${t === 'L' ? SVG.sol : SVG.luna}${TURNOS[t]} · ${horarioTurno(t)}`)}
     ${avisoDescuadre(S.fecha, campo, res, 4)}
+    ${ctrlAvisoInicio()}
     ${cta ? `<div class="stack">${cta}</div>` : ''}
     <div class="group">${filaResp(t)}</div>
     ${gh('Pasos del turno')}
@@ -1023,7 +1024,36 @@ function estadoCtrl(i) {
   if (!etiquetas.length) etiquetas.push(['ok', 'Completo']);
   return { actual, falta, nivel, etiquetas };
 }
+function estadoMes(m) {
+  if (!m) return ['low', 'Sin fecha'];
+  const hoy = mesMas(0);
+  if (m < hoy) return ['bad', 'Vencido'];
+  if (m === hoy) return ['bad', 'Vence este mes'];
+  if (m <= mesMas(3)) return ['low', 'Próximo a vencer'];
+  return ['ok', 'Vigente'];
+}
 function ctrlItems() { return (S.ctrl && S.ctrl.items) || []; }
+// Lista de alertas: vencidos, vencen este mes o en los próximos 3 meses
+function ctrlAlertas(items = ctrlItems()) {
+  const out = [];
+  items.forEach((it, n) => it.lotes.forEach(l => { const e = estadoMes(l.mes); if (e[0] !== 'ok' && l.mes) out.push({ n, nom: it.nom, dosis: it.dosis, mes: l.mes, cant: l.n, unidad: it.unidad, nivel: e[0], txt: e[1] }); }));
+  return out.sort((a, b) => a.mes.localeCompare(b.mes));
+}
+// Resumen que queda en este equipo (solo del dueño) para avisar en Inicio sin pedir la clave
+function ctrlGuardarAviso() {
+  if (!S.ctrl) return;
+  const a = ctrlAlertas();
+  LS.set('ctrlAviso', { al: a.map(x => ({ nom: x.nom, mes: x.mes, nivel: x.nivel })), ts: Date.now(), de: normNombre(S.user) });
+}
+function ctrlAvisoInicio() {
+  if (!esDuenoControlados()) return '';
+  const g = LS.get('ctrlAviso', null); if (!g || g.de !== normNombre(S.user)) return '';
+  const al = g.al.map(x => Object.assign({}, x, { nivel: estadoMes(x.mes)[0], txt: estadoMes(x.mes)[1] })).filter(x => x.nivel !== 'ok');
+  if (!al.length) return '';
+  const venc = al.filter(x => x.mes < mesMas(0)).length, mes = al.filter(x => x.mes === mesMas(0)).length, prox = al.length - venc - mes;
+  const partes = [venc && pl(venc, 'vencido'), mes && `${mes} vence${mes > 1 ? 'n' : ''} este mes`, prox && `${prox} próximo${prox > 1 ? 's' : ''} a vencer`].filter(Boolean).join(' · ');
+  return `<div class="alerta ${venc || mes ? 'bad' : 'low'}"><button class="row tap ind" data-act="irCtrl"><span class="sq ${venc || mes ? 'red' : 'orange'}">${SVG.box}</span><div class="grow"><div class="t"><b>Medicamentos controlados</b></div><div class="s">${esc(partes)}: ${esc(al.slice(0, 3).map(x => x.nom + ' ' + mesTxt(x.mes)).join(', '))}${al.length > 3 ? '…' : ''}</div></div>${SVG.chev}</button></div>`;
+}
 function vControlados() {
   if (!esDuenoControlados()) { S.masSub = null; return vMas(); }
   if (!S.maestro || !S.ctrl) {
@@ -1046,6 +1076,9 @@ function vControlados() {
       <div class="ctrl-k bad"><b>${nBad}</b><span>Vencidos o faltan</span></div>
     </div>
     ${gf(act)}
+    ${(() => { const al = ctrlAlertas(); if (!al.length) return ''; const malo = al.some(x => x.nivel === 'bad');
+      return `<div class="alerta ${malo ? 'bad' : 'low'} ctrl-alerta"><div class="alerta-h">${SVG.excl}<b>${malo ? 'Atención: hay medicamentos vencidos o que vencen este mes' : 'Hay medicamentos próximos a vencer'}</b></div>
+        ${al.map(x => `<button class="row tap" data-act="ctrlEditar" data-n="${x.n}"><span class="ctrl-dot ${x.nivel}"></span><div class="grow"><div class="t"><b>${esc(x.nom)}</b> ${esc(x.dosis)}</div><div class="s">${x.cant} ${esc(x.unidad)} · vence ${esc(mesTxt(x.mes))}</div></div><span class="tag ${x.nivel}">${esc(x.txt)}</span></button>`).join('')}</div>`; })()}
     ${grupos.map(g => `${gh(esc(g))}<div class="group">${items.map((it, n) => ({ it, n, e: est[n] })).filter(x => x.it.grupo === g).map(({ it, n, e }) => `
       <button class="row tap ctrl-it ${e.nivel}" data-act="ctrlEditar" data-n="${n}">
         <span class="ctrl-dot ${e.nivel}"></span>
@@ -1064,17 +1097,18 @@ function vControlados() {
     <div class="group log">${(S.ctrlHist || []).length ? S.ctrlHist.slice(0, 15).map(h => `<div class="row"><time>${esc(h.fecha.slice(8, 10) + '-' + h.fecha.slice(5, 7) + ' ' + h.fecha.slice(11))}</time><div class="grow"><div class="t"><b>${esc(h.quien)}</b> · ${esc(h.que)}</div>${h.detalle && h.que !== 'Actualizó la lista' ? `<div class="s">${esc(h.detalle)}</div>` : ''}</div></div>`).join('') : '<div class="empty">Todavía no hay cambios guardados</div>'}</div>`;
 }
 function ctrlLoteFila(l = { mes: '', n: 1 }) {
-  return `<div class="ctrl-lote"><input type="month" value="${esc(l.mes)}" aria-label="Mes de vencimiento"><input type="number" min="1" max="999" value="${l.n}" inputmode="numeric" aria-label="Cantidad"><button type="button" class="btn sm danger" data-act="ctrlLoteQuitar" aria-label="Quitar fecha">✕</button></div>`;
+  const e = estadoMes(l.mes);
+  return `<div class="ctrl-lote"><input type="month" value="${esc(l.mes)}" aria-label="Fecha de vencimiento (mes y año)"><input type="number" min="1" max="999" value="${l.n}" inputmode="numeric" aria-label="Cantidad"><button type="button" class="btn sm danger" data-act="ctrlLoteQuitar" aria-label="Quitar fecha">✕</button><span class="tag ${e[0]} ctrl-lote-e">${esc(e[1])}</span></div>`;
 }
 function ctrlEditar(n) {
-  const nuevo = n == null, it = nuevo ? { id: '', grupo: CTRL_GRUPOS[0], nom: '', dosis: '', ideal: 1, unidad: 'amp', lotes: [], nota: '' } : ctrlItems()[n];
+  const nuevo = n == null, it = nuevo ? { id: '', grupo: CTRL_GRUPOS[0], nom: '', dosis: '', ideal: 1, unidad: 'amp', lotes: [{ mes: '', n: 1 }], nota: '' } : ctrlItems()[n];
   const grupos = [...new Set(CTRL_GRUPOS.concat(ctrlItems().map(i => i.grupo)))];
   modal(nuevo ? 'Agregar medicamento' : it.nom, `
     ${nuevo ? `<label class="fld"><span>Medicamento</span><input id="ceNom" autocomplete="off"></label>` : ''}
     <div class="ctrl-2"><label class="fld"><span>Dosis</span><input id="ceDosis" value="${esc(it.dosis)}" autocomplete="off"></label>
       <label class="fld"><span>Stock ideal</span><input id="ceIdeal" type="number" min="0" max="999" inputmode="numeric" value="${it.ideal}"></label>
       <label class="fld"><span>Unidad</span><input id="ceUni" value="${esc(it.unidad)}" list="ceUniL" autocomplete="off"><datalist id="ceUniL"><option value="amp"><option value="comp"><option value="FA"><option value="frasco"><option value="inhalador"></datalist></label></div>
-    <div class="fld"><span>Lo que hay en la caja: fecha de vencimiento y cantidad</span><div id="ceLotes">${it.lotes.map(ctrlLoteFila).join('')}</div>
+    <div class="fld"><span>Fecha de vencimiento y cantidad (una fila por cada fecha distinta)</span><div id="ceLotes">${it.lotes.map(ctrlLoteFila).join('')}</div>
       <button type="button" class="btn sm" data-act="ctrlLoteAgregar" style="align-self:flex-start">+ Agregar fecha</button></div>
     <label class="fld"><span>Grupo</span><select id="ceGrupo">${grupos.map(g => `<option ${g === it.grupo ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>
     <label class="fld"><span>Nota (opcional)</span><input id="ceNota" value="${esc(it.nota)}" placeholder="Ej.: pendiente reposición" autocomplete="off"></label>
@@ -1085,18 +1119,19 @@ function ctrlEditar(n) {
       const nom = nuevo ? $('#ceNom').value.trim() : it.nom;
       if (!nom) { $('#ceErr').textContent = 'Escribe el nombre del medicamento'; return false; }
       const lotes = [...document.querySelectorAll('#ceLotes .ctrl-lote')].map(r => ({ mes: r.children[0].value, n: parseInt(r.children[1].value, 10) || 0 })).filter(l => l.n > 0);
-      if (lotes.some(l => !l.mes)) { $('#ceErr').textContent = 'Falta el mes de vencimiento en una fila'; return false; }
+      if (lotes.some(l => !l.mes)) { $('#ceErr').textContent = 'Falta la fecha de vencimiento en una fila (o quítala con ✕)'; return false; }
       const nuevoIt = { id: it.id || ('c' + Date.now()), grupo: $('#ceGrupo').value, nom, dosis: $('#ceDosis').value.trim(), ideal: Math.max(0, parseInt($('#ceIdeal').value, 10) || 0), unidad: $('#ceUni').value.trim() || 'amp', lotes: lotes.sort((a, b) => a.mes.localeCompare(b.mes)), nota: $('#ceNota').value.trim() };
       const items = ctrlItems().slice(); if (nuevo) items.push(nuevoIt); else items[n] = nuevoIt;
       ctrlGuardar(items, `${nom} guardado`);
     } }
   ]);
+  $('#ceLotes').addEventListener('input', ev => { const f = ev.target.closest('.ctrl-lote'); if (!f) return; const e = estadoMes(f.children[0].value), t = f.querySelector('.ctrl-lote-e'); t.className = 'tag ' + e[0] + ' ctrl-lote-e'; t.textContent = e[1]; });
   if (nuevo) setTimeout(() => $('#ceNom')?.focus(), 50);
 }
 async function ctrlGuardar(items, msg) {
   const antes = S.ctrl;
   S.ctrl = Object.assign({}, S.ctrl, { items }); render();
-  try { const r = await api('saveControlados', { maestro: S.maestro, items }); S.ctrl = r.controlados; S.ctrlHist = r.historial; toast(msg); render(); }
+  try { const r = await api('saveControlados', { maestro: S.maestro, items }); S.ctrl = r.controlados; S.ctrlHist = r.historial; ctrlGuardarAviso(); toast(msg); render(); }
   catch (e) { S.ctrl = antes; render(); toast(e.message, 4500); }
 }
 
@@ -1505,10 +1540,11 @@ document.addEventListener('click', async ev => {
     case 'ctrlEntrar': {
       const clave = ($('#cClave').value || '').trim();
       if (REMOTE && !clave) return toast('Escribe la clave maestra');
-      try { const r = await api('getControlados', { maestro: clave }); S.maestro = clave || 'demo'; S.ctrl = r.controlados; S.ctrlHist = r.historial; render(); } catch (e) { toast(e.message, 4000); }
+      try { const r = await api('getControlados', { maestro: clave }); S.maestro = clave || 'demo'; S.ctrl = r.controlados; S.ctrlHist = r.historial; ctrlGuardarAviso(); render(); } catch (e) { toast(e.message, 4000); }
       break;
     }
     case 'verClave': { const i = document.getElementById(b.dataset.for); if (i) { const on = i.classList.toggle('clv-vis'); b.textContent = on ? 'Ocultar' : 'Ver'; i.focus(); } break; }
+    case 'irCtrl': S.view = 'mas'; S.masSub = 'ctrl'; LS.set('view', 'mas'); render(); window.scrollTo(0, 0); break;
     case 'ctrlEditar': ctrlEditar(+b.dataset.n); break;
     case 'ctrlAgregar': ctrlEditar(null); break;
     case 'ctrlCorreo': ctrlCorreo(); break;
