@@ -558,3 +558,9 @@ body:has(#cntBar) .toast{bottom:calc(var(--tab) + 84px + env(safe-area-inset-bot
 .dz-rango b{color:var(--ink)}
 .dz-res{padding-top:4px}.dz-calc #dzRango:empty{display:none}
 .dz-ley{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--ink2);margin:2px 0 4px}.dz-ley em{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+
+/* 2.9.0 · aviso de guía y dilución */
+.dz-guia{background:var(--hl-bg);color:var(--hl-ink);border:1.5px solid #e0b400;border-radius:12px;padding:10px 12px;margin:0 0 12px;font-size:15px;line-height:1.35}
+.dz-guia b{font-weight:800}
+.dz-guia-s{font-size:14px;margin-top:6px;text-align:center}
+.dz-solsel{flex:1;min-width:0;max-width:100%}
