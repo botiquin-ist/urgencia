@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.5.2';
+const VERSION = '2.5.3';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -248,6 +248,7 @@ async function localApi(action, p) {
     }
     case 'days': return ret({ days: resumenDias(db.ops) });
     case 'saveCatalog': db.cat = p.items; db.cv++; return ret({});
+    case 'saveVence': { const it = db.cat.find(i => i.id === p.id); if (it) it.vence = p.vence; db.cv++; return ret({}); }
     case 'savePersonal': db.personal = p.personal; db.cv++; return ret({});
     case 'saveConfig': db.cfg = p.cfg; db.cv++; return ret({});
     case 'saveClaves': return ret({ avisados: 0 });
@@ -467,12 +468,46 @@ function avisoDescuadre(fecha, campo, res, max = 6) {
       <span>Corresponde al ${turno}${resp ? ' · ' + esc(resp) : ''}. ${cerrado ? 'Ya se avisó por correo.' : 'Vuelve a contar antes de cerrar.'}</span></div></div>
     ${filas}${mas}</section>`;
 }
-function porVencer(dias = 30) {
+// Medicamentos del botiquín: rojo si está vencido o vence en 30 días, naranjo si vence en los próximos 3 meses
+const nivelVence = d => d < 0 ? 'bad' : d <= 30 ? 'bad' : 'low';
+function porVencer(dias = 90) {
   const hoy = parseYmd(ymd(new Date())).getTime();
   return activos().filter(i => /^\d{4}-\d{2}-\d{2}$/.test(i.vence || '')).map(it => ({ it, dias: Math.round((parseYmd(it.vence).getTime() - hoy) / 864e5) }))
     .filter(v => v.dias <= dias).sort((a, b) => a.dias - b.dias);
 }
 const txtVence = v => v.dias < 0 ? 'vencido' : v.dias === 0 ? 'vence hoy' : `en ${pl(v.dias, 'día')}`;
+function avisoVencInicio() {
+  const venc = porVencer(); if (!venc.length) return '';
+  const vencidos = venc.filter(v => v.dias < 0).length, pronto = venc.filter(v => v.dias >= 0 && v.dias <= 30).length, prox = venc.length - vencidos - pronto, malo = vencidos + pronto > 0;
+  const partes = [vencidos && pl(vencidos, 'vencido'), pronto && `${pronto} vence${pronto > 1 ? 'n' : ''} en menos de 30 días`, prox && `${prox} próximo${prox > 1 ? 's' : ''} a vencer`].filter(Boolean).join(' · ');
+  return `<div class="alerta ${malo ? 'bad' : 'low'}"><button class="row tap ind" data-act="irVenc"><span class="sq ${malo ? 'red' : 'orange'}">${SVG.cal}</span><div class="grow"><div class="t"><b>Vencimientos del botiquín</b></div><div class="s">${esc(partes)}: ${venc.slice(0, 3).map(v => `${nom(v.it)} (${txtVence(v)})`).join(', ')}${venc.length > 3 ? '…' : ''}</div></div>${SVG.chev}</button></div>`;
+}
+// Tocar un medicamento → poner o cambiar su fecha de vencimiento
+function venEditar(id) {
+  const it = S.cat.find(i => i.id === id); if (!it) return;
+  const pideClave = REMOTE && !S.maestro && !S.venClave;
+  const estado = f => { if (!/^\d{4}-\d{2}-\d{2}$/.test(f || '')) return ['low', 'Sin fecha']; const d = Math.round((parseYmd(f).getTime() - parseYmd(ymd(new Date())).getTime()) / 864e5); return d > 90 ? ['ok', 'Vigente'] : [nivelVence(d), txtVence({ dias: d }).replace(/^./, c => c.toUpperCase())]; };
+  const e0 = estado(it.vence);
+  modal(nom(it), `
+    <label class="fld"><span>Fecha de vencimiento (la más próxima)</span><input id="veFecha" type="date" value="${esc(it.vence || '')}"></label>
+    <span class="tag ${e0[0]}" id="veEst" style="align-self:flex-start">${esc(e0[1])}</span>
+    ${pideClave ? `<label class="fld"><span>Clave de encargado</span>${campoClave('veClave')}</label>` : ''}
+    <p class="err" id="veErr"></p>`, [
+    ...(it.vence ? [{ label: 'Quitar fecha', cls: 'danger', fn: () => venGuardar(it, '', pideClave) }] : []),
+    { label: 'Cancelar' },
+    { label: 'Guardar', cls: 'primary', fn: () => { const f = $('#veFecha').value; if (!f) { $('#veErr').textContent = 'Elige la fecha de vencimiento'; return false; } return venGuardar(it, f, pideClave); } }
+  ]);
+  $('#veFecha').addEventListener('input', () => { const e = estado($('#veFecha').value); $('#veEst').className = 'tag ' + e[0]; $('#veEst').textContent = e[1]; });
+}
+function venGuardar(it, fecha, pideClave) {
+  const clave = pideClave ? ($('#veClave').value || '').trim() : (S.maestro && S.maestro !== 'demo' ? S.maestro : S.venClave || '');
+  if (pideClave && !clave) { $('#veErr').textContent = 'Escribe la clave de encargado'; return false; }
+  (async () => {
+    const antes = it.vence; it.vence = fecha; invalidar(); render();
+    try { await api('saveVence', { admin: clave, id: it.id, vence: fecha }); if (pideClave) S.venClave = clave; LS.set('cat', S.cat); toast(fecha ? `${nom(it)}: vence ${fecha.split('-').reverse().join('-')}` : `${nom(it)}: fecha quitada`); }
+    catch (e) { it.vence = antes; invalidar(); render(); toast(e.message, 4500); }
+  })();
+}
 function siguienteTurno() {
   const t = turnoReal();
   if (t.turno === 'L') return { fecha: t.fecha, turno: 'N', hasta: parseYmd(t.fecha).getTime() + hm(CAMBIO_NOCHE) * 6e4 };
@@ -515,6 +550,7 @@ function vInicio() {
     ${lt(`${saludo}${S.user ? ', ' + esc(primerNombre(S.user)) : ''}`, `${t === 'L' ? SVG.sol : SVG.luna}${TURNOS[t]} · ${horarioTurno(t)}`)}
     ${avisoDescuadre(S.fecha, campo, res, 4)}
     ${ctrlAvisoInicio()}
+    ${avisoVencInicio()}
     ${cta ? `<div class="stack">${cta}</div>` : ''}
     <div class="group">${filaResp(t)}</div>
     ${gh('Pasos del turno')}
@@ -530,8 +566,7 @@ function vInicio() {
     ${S.fecha === turnoActual().fecha ? (turnoActual().antes
       ? `<div class="group"><div class="row"><span class="sq ${t === 'L' ? 'orange' : 'indigo'}">${t === 'L' ? SVG.sol : SVG.luna}</span><div class="grow"><div class="t">${TURNOS[t]} recibido antes</div><div class="s">Desde las ${fmtHora(turnoActual().antes)}</div></div><button class="btn sm" data-act="deshacerAntes">Deshacer</button></div></div>`
       : (() => { const sg = siguienteTurno(); return `<div class="group">${filaMenu('recibirAntes', '', sg.turno === 'L' ? 'orange' : 'indigo', sg.turno === 'L' ? SVG.sol : SVG.luna, `Recibir el ${TURNOS[sg.turno]} ahora`, `Si llegó quien recibe antes de las ${sg.turno === 'L' ? CAMBIO_DIA : CAMBIO_NOCHE}`)}</div>`; })()) : ''}
-    ${(() => { const venc = porVencer(); return bajo.length || venc.length ? `${gh('Avisos')}<div class="group">
-      ${venc.length ? filaMenu('sub', 'data-sub="cat"', venc[0].dias < 0 ? 'red' : 'orange', SVG.cal, venc[0].dias < 0 ? `${pl(venc.filter(v => v.dias < 0).length, 'medicamento vencido', 'medicamentos vencidos')}` : `${pl(venc.length, 'medicamento')} por vencer`, venc.slice(0, 3).map(v => `${nom(v.it)} (${txtVence(v)})`).join(', ') + (venc.length > 3 ? '…' : '')) : ''}
+    ${(() => { return bajo.length ? `${gh('Avisos')}<div class="group">
       ${bajo.length ? filaMenu('ir', 'data-v="resumen"', 'yellow', SVG.box, `Reponer ${pl(bajo.length, 'medicamento')}`, bajo.slice(0, 3).map(x => nom(x.it)).join(', ') + (bajo.length > 3 ? '…' : '')) : ''}
     </div>` : ''; })()}`;
 }
@@ -916,11 +951,18 @@ async function vHist() {
 }
 function vCatalogo() {
   if (!S.catEdit) {
+    const hoy = parseYmd(ymd(new Date())).getTime();
+    const fila = i => { const d = i.vence ? Math.round((parseYmd(i.vence).getTime() - hoy) / 864e5) : null, e = d == null ? ['', 'Sin fecha'] : d > 90 ? ['ok', i.vence.split('-').reverse().join('-')] : [nivelVence(d), `${i.vence.split('-').reverse().join('-')} · ${txtVence({ dias: d })}`];
+      return `<button class="row tap ind" data-act="venEditar" data-id="${esc(i.id)}"><div class="grow"><div class="t">${nom(i)}</div><div class="s">${esc(i.pres)} · stock ${i.stock}</div></div><span class="tag ${e[0]} ven-tag">${SVG.cal}${esc(e[1])}</span>${SVG.chev}</button>`; };
+    const lista = activos().slice().sort((a, b) => (a.vence || '9999').localeCompare(b.vence || '9999'));
     main().innerHTML = volver('Medicamentos', `${activos().length} en la lista`) + `
+      ${avisoVencInicio()}
+      ${gh('Fechas de vencimiento')}
+      <div class="group">${lista.map(fila).join('')}</div>
+      ${gf('Toca un medicamento para poner o cambiar su fecha de vencimiento. Rojo: vencido o vence en menos de 30 días. Naranjo: vence en los próximos 3 meses.')}
+      ${gh('Cambiar la lista')}
       <div class="group tight"><label class="row"><div class="grow t">Clave de encargado</div>${campoClave('admClave')}</label></div>
-      <div class="stack" style="margin-top:12px"><button class="btn primary big" data-act="catUnlock">Editar lista</button></div>
-      <div class="tw"><table class="t"><thead><tr><th>Código</th><th>Medicamento</th><th>Pres.</th><th class="n">Stock</th><th>Vence</th></tr></thead><tbody>
-      ${S.cat.map(i => { const v = i.vence ? porVencer(99999).find(x => x.it.id === i.id) : null; return `<tr style="${i.act === false ? 'opacity:.4' : ''}"><td>${esc(i.cod)}</td><td>${nom(i)}</td><td>${esc(i.pres)}</td><td class="n">${i.stock}</td><td class="${v && v.dias < 0 ? 'bad-t' : v && v.dias <= 30 ? 'low-t' : ''}">${i.vence ? esc(i.vence.split('-').reverse().join('-')) : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
+      <div class="stack" style="margin-top:12px"><button class="btn big" data-act="catUnlock">Agregar, quitar o renombrar medicamentos</button></div>`;
     return;
   }
   const ed = S.catEdit.items;
@@ -934,7 +976,7 @@ function vCatalogo() {
       <button class="btn sm" data-act="catUp" title="Subir" aria-label="Subir">↑</button>
       <button class="btn sm ${i.act === false ? '' : 'danger'}" data-act="catAct" title="${i.act === false ? 'Activar' : 'Desactivar'}" aria-label="${i.act === false ? 'Activar' : 'Desactivar'}">${i.act === false ? '↺' : '✕'}</button>
     </div>`).join('')}</div>
-    ${gf('✕ oculta un medicamento sin borrar su historial. ↑ cambia el orden. La fecha es el vencimiento más próximo (opcional): avisa 30 días antes.')}
+    ${gf('✕ oculta un medicamento sin borrar su historial. ↑ cambia el orden. La fecha es el vencimiento más próximo (opcional): avisa 3 meses antes.')}
     <div class="stack" style="margin-top:16px"><button class="btn big" data-act="catAdd">Agregar medicamento</button>
       <div class="pair"><button class="btn big" data-act="catCancel">Cancelar</button><button class="btn primary big" data-act="catSave">Guardar</button></div></div>`;
 }
@@ -1544,6 +1586,8 @@ document.addEventListener('click', async ev => {
       break;
     }
     case 'verClave': { const i = document.getElementById(b.dataset.for); if (i) { const on = i.classList.toggle('clv-vis'); b.textContent = on ? 'Ocultar' : 'Ver'; i.focus(); } break; }
+    case 'irVenc': S.view = 'mas'; S.masSub = 'cat'; LS.set('view', 'mas'); render(); window.scrollTo(0, 0); break;
+    case 'venEditar': venEditar(b.dataset.id); break;
     case 'irCtrl': S.view = 'mas'; S.masSub = 'ctrl'; LS.set('view', 'mas'); render(); window.scrollTo(0, 0); break;
     case 'ctrlEditar': ctrlEditar(+b.dataset.n); break;
     case 'ctrlAgregar': ctrlEditar(null); break;
