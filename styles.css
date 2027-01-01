@@ -398,3 +398,24 @@ table.t td.n,table.t th.n{text-align:right;font-variant-numeric:tabular-nums}
 #bioBtn svg{width:24px;height:24px}
 .cat-ed{grid-template-columns:96px 1fr 98px 70px 140px 34px 34px}
 @media (max-width:620px){.cat-ed{grid-template-columns:1fr 1fr 70px 34px 34px}.cat-ed .c-venc{grid-column:1/-1}}
+
+/* 2.5 · Medicamentos controlados */
+.ctrl-res{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:4px 0 6px}
+.ctrl-k{border-radius:14px;padding:12px 10px;text-align:center;background:var(--card)}
+.ctrl-k b{display:block;font-size:28px;line-height:1.1}
+.ctrl-k span{font-size:12px;color:var(--ink2)}
+.ctrl-k.ok b{color:var(--green)} .ctrl-k.low b{color:var(--hl-ink)} .ctrl-k.bad b{color:var(--red)}
+.ctrl-it{align-items:flex-start}
+.ctrl-dot{width:10px;height:10px;border-radius:50%;margin-top:7px;flex:none;background:var(--green-dot)}
+.ctrl-dot.low{background:var(--orange-dot)} .ctrl-dot.bad{background:var(--red-dot)}
+.ctrl-v{font-size:12px;color:var(--ink2);margin-left:2px;white-space:nowrap}
+.ctrl-nota{font-style:italic}
+.ctrl-q{text-align:right;font-size:14px;color:var(--ink2);white-space:nowrap;margin-top:2px}
+.ctrl-q b{font-size:20px;color:var(--ink)} .ctrl-it.bad .ctrl-q b{color:var(--red)}
+.ctrl-q small{display:block;font-size:11px}
+.ctrl-2{display:grid;grid-template-columns:1.4fr .8fr 1fr;gap:8px}
+.ctrl-lote{display:grid;grid-template-columns:1fr 70px 40px;gap:8px;margin-bottom:8px}
+.ctrl-lote input{height:44px;border:0;border-radius:10px;padding:0 10px;background:var(--fill);color:var(--ink);font-size:16px;width:100%;min-width:0}
+.ctrl-txt{height:auto;padding:10px 12px;font-family:inherit;resize:vertical;line-height:1.4}
+.ctrl-prev{background:#fff;color:#1a202c;border-radius:12px;padding:14px;max-height:280px;overflow:auto;border:1px solid var(--sep,#ddd);font-size:12px}
+.ctrl-prev table{font-size:11px}

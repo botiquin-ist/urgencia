@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.4.1';
+const VERSION = '2.5.0';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -126,7 +126,7 @@ const S = {
   filtro: 'todos', q: '',
   cat: LS.get('cat', null) || CATALOGO_BASE,
   personal: LS.get('personal', []),
-  maestro: null, mcfg: null,   // clave maestra y su configuración: solo en memoria, nunca se guardan en el equipo
+  maestro: null, mcfg: null, ctrl: null, ctrlHist: null, gtoken: null, duenoDe: null, dueno: false,   // clave maestra y su configuración: solo en memoria, nunca se guardan en el equipo
   cv: LS.get('cv', -1),
   srv: LS.get('srv', {}),       // fecha -> movimientos confirmados por el servidor
   pending: LS.get('pending', []),
@@ -261,6 +261,13 @@ async function localApi(action, p) {
     case 'bloquear': db.bloq = (db.bloq || []).filter(x => x !== p.nombre); if (p.bloquear) db.bloq.push(p.nombre); return ret({});
     case 'sendSemanal': return ret({ msg: 'En modo demostración no se envían correos.' });
     case 'sendReport': return ret({ msg: 'En modo demostración no se envían correos.' });
+    case 'getControlados': return ret({ controlados: Object.assign({ items: CTRL_BASE, actualizado: '', por: '', base: 'datos de ejemplo' }, db.ctrl || {}, { correo: { nombre: 'Ejemplo', para: 'destino@ejemplo.cl', desde: '' } }), historial: db.ctrlHist || [] });
+    case 'saveControlados': {
+      const ahora = new Date(), f = `${ymd(ahora)} ${pad(ahora.getHours())}:${pad(ahora.getMinutes())}`;
+      db.ctrl = { items: p.items, actualizado: f, por: p.user }; db.ctrlHist = [{ fecha: f, quien: p.user, que: 'Actualizó la lista', detalle: '' }].concat(db.ctrlHist || []).slice(0, 30);
+      return ret({ controlados: db.ctrl, historial: db.ctrlHist });
+    }
+    case 'controladosEnviado': { const ahora = new Date(); db.ctrlHist = [{ fecha: `${ymd(ahora)} ${pad(ahora.getHours())}:${pad(ahora.getMinutes())}`, quien: p.user, que: 'Envió el reporte', detalle: 'A ' + p.para }].concat(db.ctrlHist || []).slice(0, 30); return ret({ historial: db.ctrlHist }); }
   }
   throw new Error('Acción desconocida');
 }
@@ -852,6 +859,7 @@ function vMas() {
   if (sub === 'cat') return vCatalogo();
   if (sub === 'pers') return vPersonal();
   if (sub === 'maestro') return vMaestro();
+  if (sub === 'ctrl') return vControlados();
   if (sub === 'bio') return vBio();
   if (sub === 'recup') return vRecup();
   if (sub === 'clave') return vClave();
@@ -881,6 +889,7 @@ function vMas() {
       ${m('clave', 'gray', SVG.lock, 'Cambiar mi clave', 'Solo la tuya, no la de los demás')}
       ${esInstalada() ? '' : m('instalar', 'teal', SVG.down, 'Instalar en el celular', 'Queda como app con ícono')}
     </div>
+    ${esDuenoControlados() ? `<div class="group">${m('ctrl', 'red', SVG.box, 'Medicamentos controlados', 'Caja fuerte · solo tú')}</div>` : ''}
     <div class="group">${m('maestro', 'indigo', SVG.lock, 'Administración maestra', S.maestro ? 'Abierta en este equipo' : 'Reporte, correos, claves y personal')}</div>
     <div class="group">${m('ajustes', 'gray', SVG.gear, 'Ajustes', REMOTE ? 'Horario de turnos y conexión' : 'Modo demostración')}</div>
     <p class="gf" style="text-align:center">Botiquín Urgencia ${VERSION}</p>`;
@@ -975,6 +984,215 @@ function vMaestro() {
     <div class="stack" style="margin-top:12px"><button class="btn big" data-act="clvSave">Guardar claves</button><button class="btn big" data-act="mSalir">Cerrar administración maestra</button></div>
     ${REMOTE ? '' : gf('En modo demostración no se envían correos ni se usan claves.')}`;
 }
+/* ---------- Medicamentos controlados (caja fuerte): solo el dueño, con la clave maestra ---------- */
+const DUENO_HASH = '6191f6937b9e59151cf5642dbc72f3afa03835daabb9dc365503faba011f98ca';   // huella del nombre del dueño (el servidor vuelve a comprobarlo)
+const normNombre = n => String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+async function sha256hex(t) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
+function esDuenoControlados() {
+  if (S.duenoDe !== S.user) {
+    S.duenoDe = S.user; S.dueno = !REMOTE;   // en modo demostración se ve para probarla
+    if (REMOTE && window.crypto && crypto.subtle) sha256hex(normNombre(S.user)).then(h => { if (S.duenoDe === S.user) { S.dueno = h === DUENO_HASH; if (S.dueno && S.view === 'mas' && !S.masSub) render(); } }).catch(() => {});
+  }
+  return S.dueno;
+}
+const CTRL_CORREO = { para: '', cc: '', asunto: 'Medicamentos controlados', texto: 'Estimada:\n\nJunto con saludar, envío reporte actualizado de los medicamentos controlados de la caja fuerte de Urgencia.\n\nSaludos cordiales,' };
+const ctrlDatosCorreo = () => Object.assign({}, CTRL_CORREO, (S.ctrl && S.ctrl.correo) || {});
+const CTRL_GRUPOS = ['Estupefacientes y benzodiacepinas', 'Shock anafiláctico y respiratorio', 'Otros'];
+const CTRL_BASE = [[0, 'Ejemplo A', '10 mg / 1 ml', 2, 'amp', [['2027-08', 2]], ''], [0, 'Ejemplo B', '5 mg', 3, 'comp', [['2026-05', 1]], 'Ejemplo de nota'], [1, 'Ejemplo C', '1 mg / 1 ml', 1, 'amp', [['2027-02', 1]], '']]
+  .map((r, i) => ({ id: 'c' + (i + 1), grupo: CTRL_GRUPOS[r[0]], nom: r[1], dosis: r[2], ideal: r[3], unidad: r[4], lotes: r[5].map(l => ({ mes: l[0], n: l[1] })), nota: r[6] }));   // solo para el modo demostración; la lista real está en el servidor
+
+const mesTxt = m => m ? m.split('-').reverse().join('/') : 's/f';
+function mesMas(n) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + n); return d.getFullYear() + '-' + pad(d.getMonth() + 1); }
+function estadoCtrl(i) {
+  const hoy = mesMas(0), pronto = mesMas(3);
+  const actual = i.lotes.reduce((a, l) => a + l.n, 0);
+  const vencidos = i.lotes.filter(l => l.mes && l.mes < hoy);
+  const esteMes = i.lotes.filter(l => l.mes === hoy);
+  const prox = i.lotes.filter(l => l.mes && l.mes > hoy && l.mes <= pronto);
+  const sinFecha = i.lotes.some(l => !l.mes);
+  const falta = Math.max(0, i.ideal - actual);
+  const etiquetas = [];
+  if (vencidos.length) etiquetas.push(['bad', `Vencido ${vencidos.map(l => mesTxt(l.mes)).join(', ')}`]);
+  if (falta) etiquetas.push(['bad', `Falta${falta > 1 ? 'n' : ''} ${falta}`]);
+  if (esteMes.length) etiquetas.push(['bad', 'Vence este mes']);
+  if (prox.length) etiquetas.push(['low', `Vence ${prox.map(l => mesTxt(l.mes)).join(', ')}`]);
+  if (sinFecha) etiquetas.push(['low', 'Sin fecha']);
+  const nivel = etiquetas.some(e => e[0] === 'bad') ? 'bad' : etiquetas.length ? 'low' : 'ok';
+  if (!etiquetas.length) etiquetas.push(['ok', 'Completo']);
+  return { actual, falta, nivel, etiquetas };
+}
+function ctrlItems() { return (S.ctrl && S.ctrl.items) || []; }
+function vControlados() {
+  if (!esDuenoControlados()) { S.masSub = null; return vMas(); }
+  if (!S.maestro || !S.ctrl) {
+    main().innerHTML = volver('Medicamentos controlados', 'Caja fuerte · solo tú') + `
+      <div class="group tight"><label class="row"><div class="grow t">Clave maestra</div><input id="cClave" type="password" class="rin" placeholder="Requerida" autocomplete="off" value="${S.maestro && S.maestro !== 'demo' ? esc(S.maestro) : ''}"></label></div>
+      <div class="stack" style="margin-top:16px"><button class="btn primary big" data-act="ctrlEntrar">Entrar</button></div>
+      ${gf('Solo tú ves esta sección. Se abre con la clave maestra.')}`;
+    if (!S.maestro) setTimeout(() => $('#cClave')?.focus(), 50);
+    return;
+  }
+  gisPrecargar();
+  const items = ctrlItems(), est = items.map(estadoCtrl);
+  const nBad = est.filter(e => e.nivel === 'bad').length, nLow = est.filter(e => e.nivel === 'low').length, nOk = est.length - nBad - nLow;
+  const grupos = [...new Set(items.map(i => i.grupo))];
+  const act = S.ctrl.actualizado ? `Actualizado ${esc(S.ctrl.actualizado.slice(8, 10) + '-' + S.ctrl.actualizado.slice(5, 7) + '-' + S.ctrl.actualizado.slice(0, 4) + ' ' + S.ctrl.actualizado.slice(11))}` : esc('Datos de partida: ' + (S.ctrl.base || 'registro de julio de 2026') + '. Corrígelos con lo que hay hoy.');
+  main().innerHTML = volver('Medicamentos controlados', 'Caja fuerte · solo tú') + `
+    <div class="ctrl-res">
+      <div class="ctrl-k ok"><b>${nOk}</b><span>Completos</span></div>
+      <div class="ctrl-k low"><b>${nLow}</b><span>Por vencer</span></div>
+      <div class="ctrl-k bad"><b>${nBad}</b><span>Vencidos o faltan</span></div>
+    </div>
+    ${gf(act)}
+    ${grupos.map(g => `${gh(esc(g))}<div class="group">${items.map((it, n) => ({ it, n, e: est[n] })).filter(x => x.it.grupo === g).map(({ it, n, e }) => `
+      <button class="row tap ctrl-it ${e.nivel}" data-act="ctrlEditar" data-n="${n}">
+        <span class="ctrl-dot ${e.nivel}"></span>
+        <div class="grow"><div class="t"><b>${esc(it.nom)}</b> ${esc(it.dosis)}</div>
+          <div class="s">${e.etiquetas.map(t => `<span class="tag ${t[0]}">${esc(t[1])}</span>`).join('')}${it.lotes.length ? `<span class="ctrl-v">Vence ${it.lotes.map(l => esc(mesTxt(l.mes)) + (l.n > 1 ? ' (x' + l.n + ')' : '')).join(', ')}</span>` : ''}</div>
+          ${it.nota ? `<div class="s ctrl-nota">${esc(it.nota)}</div>` : ''}</div>
+        <span class="ctrl-q"><b>${e.actual}</b>/${it.ideal}<small>${esc(it.unidad)}</small></span>${SVG.chev}
+      </button>`).join('')}</div>`).join('')}
+    ${gf('Toca un medicamento para corregir la cantidad, las fechas de vencimiento o la nota. Rojo: vencido, falta o vence este mes. Amarillo: vence en los próximos 3 meses.')}
+    <div class="stack" style="margin-top:14px">
+      <button class="btn primary big" data-act="ctrlCorreo">${SVG.mail} Enviar reporte${ctrlDatosCorreo().nombre ? ' a ' + esc(ctrlDatosCorreo().nombre) : ''}</button>
+      <button class="btn big" data-act="ctrlAgregar">Agregar medicamento</button>
+    </div>
+    <div style="height:22px"></div>
+    ${gh('Historial')}
+    <div class="group log">${(S.ctrlHist || []).length ? S.ctrlHist.slice(0, 15).map(h => `<div class="row"><time>${esc(h.fecha.slice(8, 10) + '-' + h.fecha.slice(5, 7) + ' ' + h.fecha.slice(11))}</time><div class="grow"><div class="t"><b>${esc(h.quien)}</b> · ${esc(h.que)}</div>${h.detalle && h.que !== 'Actualizó la lista' ? `<div class="s">${esc(h.detalle)}</div>` : ''}</div></div>`).join('') : '<div class="empty">Todavía no hay cambios guardados</div>'}</div>`;
+}
+function ctrlLoteFila(l = { mes: '', n: 1 }) {
+  return `<div class="ctrl-lote"><input type="month" value="${esc(l.mes)}" aria-label="Mes de vencimiento"><input type="number" min="1" max="999" value="${l.n}" inputmode="numeric" aria-label="Cantidad"><button type="button" class="btn sm danger" data-act="ctrlLoteQuitar" aria-label="Quitar fecha">✕</button></div>`;
+}
+function ctrlEditar(n) {
+  const nuevo = n == null, it = nuevo ? { id: '', grupo: CTRL_GRUPOS[0], nom: '', dosis: '', ideal: 1, unidad: 'amp', lotes: [], nota: '' } : ctrlItems()[n];
+  const grupos = [...new Set(CTRL_GRUPOS.concat(ctrlItems().map(i => i.grupo)))];
+  modal(nuevo ? 'Agregar medicamento' : it.nom, `
+    ${nuevo ? `<label class="fld"><span>Medicamento</span><input id="ceNom" autocomplete="off"></label>` : ''}
+    <div class="ctrl-2"><label class="fld"><span>Dosis</span><input id="ceDosis" value="${esc(it.dosis)}" autocomplete="off"></label>
+      <label class="fld"><span>Stock ideal</span><input id="ceIdeal" type="number" min="0" max="999" inputmode="numeric" value="${it.ideal}"></label>
+      <label class="fld"><span>Unidad</span><input id="ceUni" value="${esc(it.unidad)}" list="ceUniL" autocomplete="off"><datalist id="ceUniL"><option value="amp"><option value="comp"><option value="FA"><option value="frasco"><option value="inhalador"></datalist></label></div>
+    <div class="fld"><span>Lo que hay en la caja: fecha de vencimiento y cantidad</span><div id="ceLotes">${it.lotes.map(ctrlLoteFila).join('')}</div>
+      <button type="button" class="btn sm" data-act="ctrlLoteAgregar" style="align-self:flex-start">+ Agregar fecha</button></div>
+    <label class="fld"><span>Grupo</span><select id="ceGrupo">${grupos.map(g => `<option ${g === it.grupo ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>
+    <label class="fld"><span>Nota (opcional)</span><input id="ceNota" value="${esc(it.nota)}" placeholder="Ej.: pendiente reposición" autocomplete="off"></label>
+    <p class="err" id="ceErr"></p>`, [
+    ...(nuevo ? [] : [{ label: 'Quitar', cls: 'danger', fn: () => { if (!confirm(`¿Quitar ${it.nom} de la lista?`)) return false; const items = ctrlItems().slice(); items.splice(n, 1); ctrlGuardar(items, `${it.nom} quitado`); } }]),
+    { label: 'Cancelar' },
+    { label: 'Guardar', cls: 'primary', fn: () => {
+      const nom = nuevo ? $('#ceNom').value.trim() : it.nom;
+      if (!nom) { $('#ceErr').textContent = 'Escribe el nombre del medicamento'; return false; }
+      const lotes = [...document.querySelectorAll('#ceLotes .ctrl-lote')].map(r => ({ mes: r.children[0].value, n: parseInt(r.children[1].value, 10) || 0 })).filter(l => l.n > 0);
+      if (lotes.some(l => !l.mes)) { $('#ceErr').textContent = 'Falta el mes de vencimiento en una fila'; return false; }
+      const nuevoIt = { id: it.id || ('c' + Date.now()), grupo: $('#ceGrupo').value, nom, dosis: $('#ceDosis').value.trim(), ideal: Math.max(0, parseInt($('#ceIdeal').value, 10) || 0), unidad: $('#ceUni').value.trim() || 'amp', lotes: lotes.sort((a, b) => a.mes.localeCompare(b.mes)), nota: $('#ceNota').value.trim() };
+      const items = ctrlItems().slice(); if (nuevo) items.push(nuevoIt); else items[n] = nuevoIt;
+      ctrlGuardar(items, `${nom} guardado`);
+    } }
+  ]);
+  if (nuevo) setTimeout(() => $('#ceNom')?.focus(), 50);
+}
+async function ctrlGuardar(items, msg) {
+  const antes = S.ctrl;
+  S.ctrl = Object.assign({}, S.ctrl, { items }); render();
+  try { const r = await api('saveControlados', { maestro: S.maestro, items }); S.ctrl = r.controlados; S.ctrlHist = r.historial; toast(msg); render(); }
+  catch (e) { S.ctrl = antes; render(); toast(e.message, 4500); }
+}
+
+/* Correo del reporte: se envía desde la cuenta de Google con la que inicias sesión (Gmail) */
+function ctrlCorreoHtml(texto) {
+  const items = ctrlItems(), grupos = [...new Set(items.map(i => i.grupo))];
+  const color = { ok: '#1e7e34', low: '#b45309', bad: '#c62828' };
+  const fondo = { ok: '#ffffff', low: '#fff8e6', bad: '#fdecec' };
+  const p = texto.split(/\n\s*\n/), cierre = p.length > 1 ? p.pop() : '';
+  const parr = t => `<p style="margin:0 0 14px">${esc(t).replace(/\n/g, '<br>')}</p>`;
+  const th = 'padding:9px 10px;text-align:left;font-size:13px;background:#2b6cb0;color:#fff;border:1px solid #2b6cb0';
+  const td = 'padding:8px 10px;font-size:13px;border:1px solid #e2e8f0;vertical-align:top';
+  const filas = grupos.map(g => `<tr><td colspan="4" style="${td};background:#edf2f7;font-weight:bold;text-transform:uppercase;font-size:12px">${esc(g)}</td></tr>` +
+    items.filter(i => i.grupo === g).map(i => { const e = estadoCtrl(i);
+      return `<tr style="background:${fondo[e.nivel]}"><td style="${td}"><b>${esc(i.nom)}</b> ${esc(i.dosis)}</td><td style="${td};text-align:center">${i.ideal} ${esc(i.unidad)}</td>
+        <td style="${td};text-align:center">${i.lotes.length ? i.lotes.map(l => esc(mesTxt(l.mes)) + (l.n > 1 ? ' (x' + l.n + ')' : '')).join('<br>') : '—'}</td>
+        <td style="${td};text-align:center;color:${color[e.nivel]};font-weight:bold">${e.actual} ${esc(i.unidad)}${e.nivel === 'ok' ? '' : '<br><span style="font-weight:normal">' + esc(e.etiquetas.map(t => t[1]).join(' · ')) + '</span>'}${i.nota ? '<br><span style="font-weight:normal;color:#4a5568">' + esc(i.nota) + '</span>' : ''}</td></tr>`; }).join('')).join('');
+  return `<div style="font-family:Arial,Helvetica,sans-serif;color:#1a202c;font-size:14px;line-height:1.45">${p.map(parr).join('')}
+    <p style="margin:18px 0 6px;font-weight:bold;color:#2b6cb0">Medicamentos controlados · Caja fuerte Urgencia CAI General Salvo – Providencia · ${esc(fmtFecha(ymd(new Date()), { day: '2-digit', month: '2-digit', year: 'numeric' }))}</p>
+    <table cellspacing="0" cellpadding="0" style="border-collapse:collapse;width:100%;max-width:680px;margin-bottom:16px"><tr><th style="${th}">Medicamento</th><th style="${th};text-align:center">Stock ideal</th><th style="${th};text-align:center">Vencimiento</th><th style="${th};text-align:center">Stock actual / Estado</th></tr>${filas}</table>
+    ${cierre ? parr(cierre) : ''}</div>`;
+}
+function ctrlCorreoTexto(texto) {
+  const p = texto.split(/\n\s*\n/), cierre = p.length > 1 ? p.pop() : '';
+  const lineas = ctrlItems().map(i => { const e = estadoCtrl(i); return `- ${i.nom} ${i.dosis}: ${e.actual}/${i.ideal} ${i.unidad}${i.lotes.length ? ' · vence ' + i.lotes.map(l => mesTxt(l.mes) + (l.n > 1 ? ' (x' + l.n + ')' : '')).join(', ') : ''}${e.nivel === 'ok' ? '' : ' · ' + e.etiquetas.map(t => t[1]).join(', ')}${i.nota ? ' · ' + i.nota : ''}`; });
+  return p.join('\n\n') + '\n\n' + lineas.join('\n') + (cierre ? '\n\n' + cierre : '');
+}
+function ctrlCorreo() {
+  const c = Object.assign(ctrlDatosCorreo(), LS.get('ctrlMail', {})), dc = ctrlDatosCorreo();
+  const sesion = S.gtoken && S.gtoken.exp > Date.now() ? S.gtoken.email : '';
+  modal(`Enviar reporte${dc.nombre ? ' a ' + esc(dc.nombre) : ''}`, `
+    <label class="fld"><span>Para</span><input id="cmPara" value="${esc(c.para)}" inputmode="email" autocomplete="off" autocapitalize="off"></label>
+    <label class="fld"><span>Copia (opcional)</span><input id="cmCc" value="${esc(c.cc)}" inputmode="email" autocomplete="off" autocapitalize="off" placeholder="otro@correo.cl"></label>
+    <label class="fld"><span>Asunto</span><input id="cmAsunto" value="${esc(c.asunto)}" autocomplete="off"></label>
+    <label class="fld"><span>Mensaje (la tabla va antes de «Saludos cordiales»)</span><textarea id="cmTexto" class="inp ctrl-txt" rows="6">${esc(c.texto)}</textarea></label>
+    <div class="ctrl-prev">${ctrlCorreoHtml(c.texto)}</div>
+    <p class="gf" style="margin:10px 4px 0">${CFG.googleClientId ? (sesion ? `Sesión iniciada: <b>${esc(sesion)}</b>. El correo sale desde esa cuenta.` : `Al enviar, Google te pedirá iniciar sesión${dc.desde ? ': elige <b>' + esc(dc.desde) + '</b>' : ''}. El correo sale desde esa cuenta y queda en tus Enviados.`) : 'El inicio de sesión con Google aún no está configurado: usa «Abrir en mi correo».'}</p>
+    <p class="err" id="cmErr"></p>`, [
+    { label: 'Cancelar' },
+    { label: 'Abrir en mi correo', fn: () => { const d = ctrlLeerCorreo(); if (!d) return false; location.href = `mailto:${encodeURIComponent(d.para)}?${d.cc ? 'cc=' + encodeURIComponent(d.cc) + '&' : ''}subject=${encodeURIComponent(d.asunto)}&body=${encodeURIComponent(ctrlCorreoTexto(d.texto))}`; } },
+    ...(CFG.googleClientId ? [{ label: sesion ? 'Enviar' : 'Iniciar sesión y enviar', cls: 'primary', fn: () => { const d = ctrlLeerCorreo(); if (!d) return false; gmailEnviar(d); } }] : [])
+  ]);
+  $('#cmTexto').addEventListener('input', () => { $('.ctrl-prev').innerHTML = ctrlCorreoHtml($('#cmTexto').value); });
+}
+function ctrlLeerCorreo() {
+  const d = { para: $('#cmPara').value.trim(), cc: $('#cmCc').value.trim(), asunto: $('#cmAsunto').value.trim() || ctrlDatosCorreo().asunto, texto: $('#cmTexto').value.trim() || ctrlDatosCorreo().texto };
+  const ok = x => x.split(/[,;]/).map(s => s.trim()).filter(Boolean).every(s => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s));
+  if (!d.para || !ok(d.para)) { $('#cmErr').textContent = 'Revisa el correo de destino'; return null; }
+  if (d.cc && !ok(d.cc)) { $('#cmErr').textContent = 'Revisa el correo de copia'; return null; }
+  LS.set('ctrlMail', d);
+  return d;
+}
+/* Google Identity Services: inicia sesión y entrega un permiso para enviar correo (dura ~1 hora) */
+let gisCarga = null, gisCliente = null, gisEspera = null;
+function gisPrecargar() {
+  if (!CFG.googleClientId || gisCarga) return gisCarga;
+  gisCarga = new Promise((ok, mal) => { const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.async = true; s.onload = ok; s.onerror = () => { gisCarga = null; mal(new Error('No se pudo cargar el inicio de sesión de Google')); }; document.head.appendChild(s); });
+  return gisCarga;
+}
+function gisToken() {
+  if (S.gtoken && S.gtoken.exp > Date.now() + 60000) return Promise.resolve(S.gtoken);
+  if (!window.google || !google.accounts || !google.accounts.oauth2) return Promise.reject(new Error('El inicio de sesión de Google aún está cargando. Intenta de nuevo en unos segundos.'));
+  return new Promise((ok, mal) => {
+    gisEspera = { ok, mal };
+    if (!gisCliente) gisCliente = google.accounts.oauth2.initTokenClient({
+      client_id: CFG.googleClientId, scope: 'https://www.googleapis.com/auth/gmail.send openid email', login_hint: ctrlDatosCorreo().desde || undefined,
+      callback: async r => {
+        const w = gisEspera; gisEspera = null; if (!w) return;
+        if (r.error) return w.mal(new Error(r.error === 'access_denied' ? 'No se dio permiso para enviar el correo' : 'No se pudo iniciar sesión: ' + r.error));
+        const t = { token: r.access_token, exp: Date.now() + (Number(r.expires_in) || 3600) * 1000, email: '' };
+        try { t.email = (await (await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + t.token } })).json()).email || ''; } catch (e) {}
+        S.gtoken = t; w.ok(t);
+      },
+      error_callback: e => { const w = gisEspera; gisEspera = null; if (w) w.mal(new Error(e && e.type === 'popup_closed' ? 'Se cerró la ventana de Google' : 'No se pudo abrir la ventana de Google (revisa que no esté bloqueada)')); }
+    });
+    gisCliente.requestAccessToken({ prompt: '' });
+  });
+}
+const b64utf8 = s => { const b = new TextEncoder().encode(s); let t = ''; for (let i = 0; i < b.length; i += 0x8000) t += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(t); };
+function mimeCorreo(d) {
+  const lim = 'botiquin' + Math.random().toString(36).slice(2), corta = s => s.replace(/.{1,76}/g, '$&\r\n');
+  return [`To: ${d.para}`, d.cc ? `Cc: ${d.cc}` : '', `Subject: =?UTF-8?B?${b64utf8(d.asunto)}?=`, 'MIME-Version: 1.0', `Content-Type: multipart/alternative; boundary="${lim}"`, '',
+    `--${lim}`, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', corta(b64utf8(ctrlCorreoTexto(d.texto))),
+    `--${lim}`, 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', corta(b64utf8('<!DOCTYPE html><html><body>' + ctrlCorreoHtml(d.texto) + '</body></html>')),
+    `--${lim}--`, ''].filter((x, i) => x !== '' || i > 2).join('\r\n');
+}
+async function gmailEnviar(d) {
+  try {
+    const t = await gisToken();
+    toast('Enviando…', 8000);
+    const raw = btoa(mimeCorreo(d)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', { method: 'POST', headers: { Authorization: 'Bearer ' + t.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ raw }) });
+    if (!r.ok) { if (r.status === 401) S.gtoken = null; const j = await r.json().catch(() => ({})); throw new Error('Gmail no aceptó el correo' + (j.error && j.error.message ? ': ' + j.error.message : '')); }
+    toast(`Reporte enviado a ${d.para}${t.email ? ' desde ' + t.email : ''}`, 5000);
+    try { S.ctrlHist = (await api('controladosEnviado', { maestro: S.maestro, para: d.para + (d.cc ? ', cc ' + d.cc : ''), desde: t.email })).historial; render(); } catch (e) {}
+  } catch (e) { toast(e.message, 6000); }
+}
+
 /* ---------- Cambiar mi clave (cada persona la suya) ---------- */
 function vClave() {
   main().innerHTML = volver('Cambiar mi clave', esc(S.user)) + `
@@ -1281,7 +1499,18 @@ document.addEventListener('click', async ev => {
       break;
     }
     case 'mReset': try { await api('restablecerClave', { maestro: S.maestro, nombre: b.dataset.n }); S.musers = (await api('getUsuarios', { maestro: S.maestro })).usuarios; toast('Vuelve a la clave inicial'); render(); } catch (e) { toast(e.message, 4000); } break;
-    case 'mSalir': S.maestro = null; S.mcfg = null; S.masSub = null; render(); break;
+    case 'mSalir': S.maestro = null; S.mcfg = null; S.ctrl = null; S.masSub = null; render(); break;
+    case 'ctrlEntrar': {
+      const clave = ($('#cClave').value || '').trim();
+      if (REMOTE && !clave) return toast('Escribe la clave maestra');
+      try { const r = await api('getControlados', { maestro: clave }); S.maestro = clave || 'demo'; S.ctrl = r.controlados; S.ctrlHist = r.historial; render(); } catch (e) { toast(e.message, 4000); }
+      break;
+    }
+    case 'ctrlEditar': ctrlEditar(+b.dataset.n); break;
+    case 'ctrlAgregar': ctrlEditar(null); break;
+    case 'ctrlCorreo': ctrlCorreo(); break;
+    case 'ctrlLoteAgregar': { const h = new Date(); h.setMonth(h.getMonth() + 12); $('#ceLotes').insertAdjacentHTML('beforeend', ctrlLoteFila({ mes: h.getFullYear() + '-' + pad(h.getMonth() + 1), n: 1 })); break; }
+    case 'ctrlLoteQuitar': b.closest('.ctrl-lote').remove(); break;
     case 'cfgSave': {
       const cfg = { correos: $('#cfgCorreos').value.trim(), horaReporte: $('#cfgHora').value, alertas: $('#cfgAlerta').checked, semanal: $('#cfgSemanal').checked };
       const malos = cfg.correos.split(/[,;\s]+/).filter(Boolean).filter(c => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(c));

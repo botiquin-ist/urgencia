@@ -8,6 +8,8 @@
 window.BOTIQUIN = {
   api: 'https://script.google.com/macros/s/AKfycbwVDhV2rYPXfQcZp42ZrHy22-lz1D1IlPPT2E8ijgsFEuELjdD_JyOzalU8dc94bTj2/exec',
   titulo: 'Botiquín Urgencia',
-  subtitulo: 'Urgencia General · Salvo Providencia'
+  subtitulo: 'Urgencia General · Salvo Providencia',
+  // Medicamentos controlados: ID de cliente OAuth de Google para enviar el reporte desde tu Gmail (vacío = solo «Abrir en mi correo»)
+  googleClientId: ''
   // Los turnos son fijos: Turno Largo 08:00 y Turno Noche 20:00 (la app cambia sola)
 };
