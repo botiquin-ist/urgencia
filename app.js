@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.9.0';
+const VERSION = '2.10.0';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -377,6 +377,7 @@ const SVG = {
   lock: sv('0 0 20 20', '<rect x="4" y="9" width="12" height="8.5" rx="2"/><path d="M6.8 9V6.5a3.2 3.2 0 0 1 6.4 0V9"/>', `${ST} stroke-width="1.7"`),
   play: sv('0 0 20 20', '<path d="M6.5 4.5v11l9-5.5z"/>', `${ST} stroke-width="1.7"`),
   finger: sv('0 0 20 20', '<path d="M5.5 8.5a4.5 4.5 0 0 1 9 0v2.5"/><path d="M8 17c.6-1.6 1-3.6 1-6V9.5a1 1 0 0 1 2 0V11c0 2.2-.3 4.2-1 6"/><path d="M3.5 11.5V8.5a6.5 6.5 0 0 1 11.7-3.9M14.5 13.5c-.2 1.3-.6 2.5-1 3.5M12.2 9.8V11"/>', `${ST} stroke-width="1.6"`),
+  heart: sv('0 0 20 20', '<path d="M10 16.8S3 12.6 3 7.9A3.6 3.6 0 0 1 10 6.3a3.6 3.6 0 0 1 7 1.6c0 4.7-7 8.9-7 8.9z"/><path d="M5.5 10.2h2.3l1.2-2 2 4 1.2-2h2.3"/>', `${ST} stroke-width="1.5"`),
   down: sv('0 0 20 20', '<path d="M10 3v10M5.5 9 10 13.5 14.5 9"/><path d="M4 16.5h12"/>', `${ST} stroke-width="1.8"`)
 };
 const lt = (t, sub = '', extra = '') => `<header class="lt"><div><h1>${t}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${extra}</header>`;
@@ -988,6 +989,7 @@ function vMas() {
   if (sub === 'instalar') { S.masSub = null; instalarApp(); }
   if (sub === 'ajustes') return vAjustes();
   if (sub === 'dosis') return vDosis();
+  if (sub === 'proto') return typeof vProto === 'function' ? vProto() : null;
   const m = (k, color, icon, t, s) => filaMenu('sub', `data-sub="${k}"`, color, icon, t, s);
   main().innerHTML = `
     ${lt('Más')}
@@ -1001,7 +1003,9 @@ function vMas() {
       ${m('log', 'gray', SVG.list, 'Actividad', 'Quién hizo qué y a qué hora')}
     </div>
     ${gh('Herramientas')}
-    <div class="group">${m('dosis', 'teal', SVG.calc, 'Calculadora de dosis', 'Dosis, ml a cargar, dilución, goteo · adulto y niño')}</div>
+    <div class="group">${m('dosis', 'teal', SVG.calc, 'Calculadora de dosis', 'Dosis, ml de la ampolla, dilución, goteo · adulto y niño')}</div>
+    ${gh('Emergencias')}
+    <div class="group">${filaMenu('sub', 'data-sub="proto" data-pr="inicio"', 'red', SVG.heart, 'Protocolos de emergencia', 'RCP adulto y niño · arritmias · atragantamiento · shock')}</div>
     ${gh('Encargados')}
     <div class="group">
       ${m('cat', 'green', SVG.pill, 'Medicamentos', `${activos().length} en la lista`)}
@@ -1246,13 +1250,24 @@ function dzCalcHtml(x) {
     <div class="row calc-row"><div class="lbl">${z.ped ? '<b>2.</b> ' : ''}Dosis indicada</div><div class="row-flex dz-in">${dzIn('dosis', '0')}${unidades}${kgFijo ? '<span class="muted">por kg</span>' : ''}</div>
       ${kgFijo ? '' : `<div class="seg dz-seg dz-kg"><button data-act="dzSet" data-k="porKg" data-v="" class="${z.porKg ? '' : 'on'}">Dosis total</button><button data-act="dzSet" data-k="porKg" data-v="1" class="${z.porKg ? 'on' : ''}">Por kilo (${esc(du)}/kg)</button></div>`}
       ${chips ? `<div class="opts dz-chips2"><span class="muted">Rápido:</span>${chips}</div>` : ''}</div>
+    ${iny ? dzPreHtml(x) : ''}
     <div class="row calc-row dz-res" id="dzRes">${dzCalcRes(x)}</div>
     <div class="row calc-row"><div class="grow" id="dzRango">${dzRangoTxt(x, peso)}</div></div>
     ${conDia ? `<div class="row calc-row"><div class="lbl">¿Cada cuántas horas? <span class="muted">Revisa el total del día</span></div>${dzSeg('fr', [['', 'Una vez'], ['4', '4 h'], ['6', '6 h'], ['8', '8 h'], ['12', '12 h'], ['24', '24 h']])}</div>` : ''}
     ${z.ped ? '' : pesoRow}
-    ${iny ? `<div class="row calc-row"><div class="lbl">Ampolla <span class="muted">(revisa que sea la que tienes en la mano)</span></div><div class="row-flex dz-in">${dzIn('ca')}${masa ? dzUniSel('cu', z.cu || x.u) : `<span class="muted">${esc(x.u)}</span>`}<span class="muted">en</span>${dzIn('cv')}<span class="muted">ml</span></div></div>` : ''}
+    ${iny ? dzAmpHtml(x) : ''}
     ${iny ? dzDilHtml(x) : ''}
   </div>`;
+}
+function dzAmpHtml(x) {
+  const z = S.dz, masa = dzEsMasa(x.u), polvo = dzPolvo(x), cambiada = z.ampEdit || dzNum(z.ca) !== x.a || (!polvo && dzNum(z.cv) !== x.v) || (z.cu && z.cu !== x.u);
+  const campos = `<div class="row-flex dz-in" style="margin-top:8px">${dzIn('ca')}${masa ? dzUniSel('cu', z.cu || x.u) : `<span class="muted">${esc(x.u)}</span>`}<span class="muted">en</span>${dzIn('cv')}<span class="muted">ml</span></div>`;
+  if (polvo) return `<div class="row calc-row"><div class="lbl">${polvo ? 'Frasco' : 'Ampolla'} del botiquín</div><div class="dz-amp"><b>${esc(x.p)}</b></div>
+    <div class="row-flex dz-in" style="margin-top:8px"><span class="muted">Lo disuelvo con</span>${dzIn('cv', 'ml', '70px')}<span class="muted">ml de agua</span></div>
+    ${dzNum(z.cv) !== x.v ? `<div class="s">Recomendado: ${dzTxt(x.v)} ml. Si usas otra cantidad, los ml a sacar cambian.</div>` : ''}</div>`;
+  return `<div class="row calc-row"><div class="lbl">Ampolla del botiquín</div><div class="dz-amp"><b>${esc(x.p)}</b>
+    ${cambiada ? `<button class="btn sm" data-act="dzAmpVolver">Volver a la del botiquín</button>` : `<button class="btn sm" data-act="dzSet" data-k="ampEdit" data-v="1">¿Tu ampolla es otra?</button>`}</div>
+    ${cambiada ? `<div class="s bad-t">Estás usando otra ampolla: revisa los números.</div>${campos}` : ''}</div>`;
 }
 function dzCalcRes(x) {
   const z = S.dz, peso = dzNum(z.peso), porKg = z.ped || z.porKg, u = x.u, iny = x.v != null, masa = dzEsMasa(u);
@@ -1261,17 +1276,18 @@ function dzCalcRes(x) {
   const ca = iny ? (dzNum(z.ca) || 0) * (masa ? DZ_MASA[cu] / DZ_MASA[u] : 1) : x.a, cv = iny ? dzNum(z.cv) : null;
   const espera = t => `<div class="grow dz-espera">${t}</div>`;
   if (z.ped && !(peso > 0)) return espera('Escribe el <b>peso del niño</b> (arriba) para calcular.');
-  if (!(d > 0)) return espera(`Escribe la <b>dosis indicada</b> y aquí verás ${iny ? 'cuántos ml cargar' : 'cuánto dar'} y si la dosis está bien.`);
+  if (!(d > 0)) return espera(`Escribe la <b>dosis indicada</b> y aquí verás ${iny ? 'cuántos ml sacar de la ampolla, cómo diluirlo' : 'cuánto dar'} y si la dosis está bien.`);
   if (porKg && !(peso > 0)) return espera('Escribe el <b>peso del paciente</b> (más abajo) para calcular por kilo.');
   if (iny && !(ca > 0 && cv > 0)) return espera('<span class="bad-t">Revisa la concentración de la ampolla.</span>');
   const tot = porKg ? d * peso : d, ev = dzEvaluar(x, tot, peso), notas = [];
   // cuánto cargar / dar
-  let grande, detalle;
+  let grande, detalle, pasos = null;
   if (iny) {
-    const c = ca / cv, ml = tot / c, amp = tot / ca;
-    grande = `Cargar <b>${dzF(ml, ml < 0.1 ? 3 : 2)} ml</b>`;
-    detalle = `${dzM(tot, u, du)}${porKg ? ` (${dzTxt(d0)} ${du}/kg × ${dzF(peso, 1)} kg)` : ''} · ${dzF(amp)} ${amp === 1 ? 'ampolla' : 'ampollas'} (${dzC(ca, u)} en ${dzTxt(cv)} ml)`;
-    if (ml < 0.1) notas.push('Menos de 0,1 ml: diluye primero para medir con exactitud');
+    const c = ca / cv, ml = tot / c;
+    pasos = dzPasos(x, tot, ca, cv);
+    grande = `<span class="dz-dosisT">Dosis: <b>${esc(dzM(tot, u, du))}</b></span>`;
+    detalle = porKg ? `${dzTxt(d0)} ${esc(du)}/kg × ${dzF(peso, 1)} kg` : '';
+    if (ml < 0.1 && !(pasos.ef && pasos.ef.k === 'amp')) notas.push('Menos de 0,1 ml: diluye primero para medir con exactitud');
   } else {
     const n = tot / x.a, uni = u === 'puff' ? 'puff' : n === 1 ? 'comprimido' : 'comprimidos';
     grande = `Dar <b>${dzF(n)} ${uni}</b>`;
@@ -1288,6 +1304,17 @@ function dzCalcRes(x) {
   else ver = dzVeredicto(ev.niv, '', { ok: 'Puedes administrar. Revisa paciente, vía y hora.', bajo: 'Es menos de lo habitual. Confirma con el médico antes de administrar.', alto: 'Es más de lo habitual. Confirma con el médico antes de administrar.', max: 'Pasa el máximo permitido. Revisa la indicación con el médico.' }[ev.niv]);
   const motivos = ev.mot.concat(notas);
   if (ev.niv === 'unidad') return `<div class="grow">${ver}</div>`;
+  let dil = '';
+  if (pasos && pasos.h.length) {
+    const malos = pasos.h.filter(e => e && e[0] !== 'ok');
+    if (malos.length) dil = dzVerLista(pasos.h, { bajo: 'Faltan datos', alto: 'Revisa la preparación', max: 'Preparación incorrecta', unidad: 'Revisa los números' }, DZ_SUB_DIL).html;
+    else dil = `<div class="dz-dilok">✓ Dilución y velocidad correctas${pasos.h.filter(e => e && e[2] && e[0] === 'ok' && !/correcto para/.test(e[2])).map(e => ` · ${esc(e[2])}`).join('')}</div>`;
+  }
+  if (pasos) return `<div class="grow">${ver}
+    <div class="dz-cargar">${grande}</div>${detalle ? `<div class="s">${detalle}</div>` : ''}
+    <div class="dz-prep"><div class="dz-prep-t">Cómo prepararlo</div>${pasos.html}</div>${dil}
+    ${dzBarra(ev.m, tot)}
+    ${motivos.length ? `<ul class="dz-mot">${motivos.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}</div>`;
   return `<div class="grow">${ver}
     <div class="dz-cargar">${grande}</div><div class="s">${detalle}</div>
     ${ev.niv !== 'unidad' ? dzBarra(ev.m, tot) : ''}
@@ -1326,53 +1353,136 @@ function dzTot(x) {
   const d = d0 * (masa ? DZ_MASA[du] / DZ_MASA[u] : 1);
   return porKg ? d * peso : d;
 }
-const dzTieneDil = D => !!(D && (D.sol || D.cmax || D.vmax || D.sinDil));
+const dzTieneDil = D => !!(D && (D.sol || D.cmax || D.vmax || D.sinDil || D.pre || D.soloIM));
 const dzVel = (r, u) => u === 'mEq' ? `${dzF(r * 60, 1)} mEq por hora` : `${dzF(r, 3)} ${u} por minuto`;
-const dzConc = (c, u) => u === 'mEq' ? `${dzF(c * 1000, 1)} mEq por litro` : `${dzF(c, 3)} ${u} por ml`;
-function dzDilHtml(x) {
+const dzConc = (c, u) => u === 'mEq' ? `${dzF(c * 1000, 1)} mEq por litro` : `${dzF(c, c >= 10 ? 1 : c >= 1 ? 2 : 3)} ${u} por ml`;
+const DZ_SOLC = { SF: 'suero fisiológico', SG: 'suero glucosado 5 %', RL: 'Ringer lactato', AD: 'agua para inyectables' };
+const dzPolvo = x => /polvo|liofiliz/i.test(x.p || '');
+/* concentración de la ampolla en la unidad del medicamento (la del botiquín o la que escribió) */
+function dzCa(x) { const z = S.dz, u = x.u; return (dzNum(z.ca) || 0) * (dzEsMasa(u) ? DZ_MASA[z.cu || u] / DZ_MASA[u] : 1); }
+function dzPreTit(p, x) {
+  const [k, sol, ml] = p;
+  if (k === 'dir') return x.v >= 50 ? 'Tal como viene' : 'Directo lento';
+  if (k === 'bolsa') return `En ${ml} ml de ${sol === 'SG' ? 'glucosado' : 'suero'}`;
+  if (k === 'jer') return `En jeringa de ${ml} ml`;
+  return `Ampolla diluida a ${ml} ml`;
+}
+/* forma de pasarlo que rige el cálculo: la opción elegida o lo que escribió en «Otra forma» */
+function dzDilEf(x) {
+  const D = x.dil2, z = S.dz, tot = dzTot(x), ca = dzCa(x), cv = dzNum(z.cv);
+  if (!D || D.sinDil || D.soloIM) return null;
+  const mlDroga = tot && ca > 0 && cv > 0 ? tot / (ca / cv) : null;
+  const pre = D.pre && z.dpre !== 'otra' ? D.pre[+z.dpre || 0] : null;
+  if (pre) {
+    const [k, sol, ml, min0] = pre;
+    let min = min0 || 0;
+    if (tot && D.vmax) min = Math.max(min, Math.ceil(tot / D.vmax - 1e-9));
+    if (min > 60) min = Math.ceil(min / 5) * 5;
+    if (k === 'dir') return { k, sol: null, vol: mlDroga, min, conc: mlDroga ? tot / mlDroga : null, mlDroga };
+    if (k === 'bolsa') {   // bolsa más grande si la dosis queda muy concentrada; más tiempo si la bomba no alcanza
+      let bolsa = ml;
+      if (tot && D.cmax) { const need = tot / D.cmax - (mlDroga || 0); bolsa = [100, 250, 500, 1000].find(b => b >= ml && b + 1e-9 >= need) || Math.max(ml, Math.ceil(need / 100) * 100); }
+      const peso = dzNum(z.peso);
+      if (z.ped && peso > 0 && bolsa > 10 * peso) {   // niño chico: en jeringa, no en bolsa
+        const need = Math.max(tot && D.cmax ? tot / D.cmax : 0, (mlDroga || 0) * 1.5), j = [10, 20, 50].find(v => v + 1e-9 >= need);
+        if (j) return { k: 'jer', sol, vol: j, min, conc: tot ? tot / j : null, mlDroga, nino: true };
+      }
+      const vol = mlDroga != null ? bolsa + mlDroga : bolsa;
+      min = Math.max(min, Math.ceil(vol * 60 / 500));
+      if (min > 60) min = Math.ceil(min / 5) * 5;
+      return { k, sol, bolsa, vol, min, conc: tot && mlDroga != null ? tot / vol : null, mlDroga, agrandada: bolsa > ml };
+    }
+    if (k === 'jer') return { k, sol, vol: ml, min, conc: tot ? tot / ml : null, mlDroga };
+    const n = tot && ca > 0 ? Math.max(1, Math.ceil(tot / ca - 1e-9)) : 1, c = ca > 0 ? ca / ml : null;   // amp
+    return { k, sol, nAmp: n, jer: n * ml, vol: c && tot ? tot / c : null, min, conc: c, mlDroga: n * (cv || 0) };
+  }
+  if (!D.sol && !D.cmax && !D.vmax && !D.pre) return null;
+  const vol = dzNum(z.dml), min = dzNum(z.dmin);
+  return { k: 'man', sol: z.dsol, vol, min, conc: tot && vol > 0 ? tot / vol : null, mlDroga, vacio: !z.dsol && !(vol > 0) && !(min > 0) };
+}
+/* revisa la forma de pasarlo: devuelve la lista de hallazgos [nivel, título, texto] */
+function dzDilChecks(x, ef) {
+  const D = x.dil2, tot = dzTot(x), u = x.u, z = S.dz, h = [], peso = dzNum(z.peso);
+  if (!ef || !tot) return h;
+  if (ef.k === 'man') {
+    if (!ef.sol) h.push(['bajo', 'Falta el suero', 'Elige con qué suero lo vas a diluir']);
+    if (ef.vol != null && !(ef.vol > 0)) h.push(['unidad', 'Revisa los ml', 'Los ml de la dilución deben ser mayores que cero']);
+    if (dzNum(z.dmin) != null && !(ef.min > 0)) h.push(['unidad', 'Revisa los minutos', 'Los minutos deben ser mayores que cero']);
+  }
+  if (ef.sol) h.push(dzSolCheck(D.sol, ef.sol, ef.k === 'bolsa' ? ef.bolsa : ef.vol));
+  if (ef.k === 'dir' && D.sol && !D.pre) h.push(['max', 'No se pasa directo', 'Este medicamento se diluye antes de pasarlo']);
+  if (ef.k === 'man' && ef.vol > 0 && ef.mlDroga != null && ef.vol + 1e-9 < ef.mlDroga) h.push(['unidad', 'Revisa los ml', `El volumen total (${dzF(ef.vol, 1)} ml) es menor que lo que sacas de la ampolla (${dzF(ef.mlDroga, 2)} ml). Escribe el volumen total de la mezcla`]);
+  else if (ef.k === 'jer' && ef.mlDroga != null && ef.mlDroga > ef.vol + 1e-9) h.push(['unidad', 'No cabe en la jeringa', `La dosis son ${dzF(ef.mlDroga, 2)} ml: no cabe en ${dzF(ef.vol, 0)} ml. Usa otra forma`]);
+  else if (ef.conc != null && D.cmax && ef.conc > D.cmax * (1 + 1e-6)) h.push(['max', 'Muy concentrado', `Queda a ${dzConc(ef.conc, u)}; el máximo es ${dzConc(D.cmax, u)}. Diluye en al menos ${dzF(Math.ceil(tot / D.cmax - 1e-9), 0)} ml`]);
+  else if (ef.conc != null && ef.vol > 0) h.push(['ok', '', `Concentración: ${dzConc(ef.conc, u)}${D.cmax ? ` (máx ${dzConc(D.cmax, u)})` : ''}`]);
+  if (ef.min > 0) {
+    const r = tot / ef.min;
+    if (D.vmax && r > D.vmax * (1 + 1e-6)) h.push(['max', 'Muy rápido', `Pasa a ${dzVel(r, u)}; el máximo es ${dzVel(D.vmax, u)}. Pásalo en al menos ${dzF(Math.ceil(tot / D.vmax - 1e-9), 0)} min`]);
+    else if (D.vmax) h.push(['ok', '', `Velocidad: ${dzVel(r, u)} (máx ${dzVel(D.vmax, u)})`]);
+  }
+  if ((ef.k === 'bolsa' || ef.k === 'jer' || ef.k === 'man') && ef.vol > 0 && ef.min > 0 && ef.vol / ef.min * 60 > 999) h.push(['max', 'Imposible de programar', `Serían ${dzF(ef.vol / ef.min * 60, 0)} ml/h: alarga el tiempo o usa menos volumen`]);
+  if (z.ped && peso > 0 && ef.k === 'bolsa' && ef.bolsa > 10 * peso) h.push(['alto', 'Mucho volumen para el peso', `${ef.bolsa} ml son ${dzF(ef.bolsa / peso, 1)} ml/kg: usa una bolsa más chica o la jeringa`]);
+  return h;
+}
+/* selector «¿Cómo lo vas a pasar?» (va antes del resultado) */
+function dzPreHtml(x) {
   const D = x.dil2, z = S.dz;
   if (!dzTieneDil(D)) return '';
   if (D.sinDil) return `<div class="row calc-row"><div class="grow">${dzVeredicto('max', 'No se diluye', D.sinDil)}</div></div>`;
-  return `<div class="row calc-row"><div class="lbl">¿Cómo lo vas a diluir? <span class="muted">(opcional)</span></div>
-      <div class="row-flex dz-in">${dzSolSel('dsol')}</div>
-      <div class="row-flex dz-in" style="margin-top:8px"><span class="muted">en</span>${dzIn('dml', 'ml')}<span class="muted">ml en total · pasar en</span>${dzIn('dmin', 'min', '64px')}<span class="muted">min</span></div>
-      <div id="dzDilSug">${dzDilSug(x)}</div></div>
-    <div class="row calc-row" id="dzDilRes">${dzDilRes(x)}</div>`;
+  if (D.soloIM) return `<div class="row calc-row"><div class="grow dz-rango"><b>Vía IM</b><br>${esc(D.soloIM)}</div></div>`;
+  const ops = (D.pre || []).map((p, i) => [String(i), dzPreTit(p, x)]).concat([['otra', D.pre ? 'Otra forma' : 'Escribir cómo']]);
+  const sel = D.pre ? (z.dpre === 'otra' ? 'otra' : String(+z.dpre || 0)) : 'otra';
+  const man = sel === 'otra' ? `<div class="row-flex dz-in" style="margin-top:8px">${dzSolSel('dsol')}</div>
+      <div class="row-flex dz-in" style="margin-top:8px"><span class="muted">en</span>${dzIn('dml', 'ml')}<span class="muted">ml en total · pasar en</span>${dzIn('dmin', 'min', '64px')}<span class="muted">min</span></div>` : '';
+  return `<div class="row calc-row"><div class="lbl">¿Cómo lo vas a pasar?</div>
+    ${D.pre ? `<div class="opts dz-pre">${ops.map(([v, t]) => `<button data-act="dzPre" data-v="${v}" class="${sel === v ? 'on' : ''}">${esc(t)}</button>`).join('')}</div>` : ''}${man}</div>`;
 }
+/* compatibilidad: el bloque antiguo de dilución ahora solo muestra la recomendación */
+function dzDilHtml(x) { return dzTieneDil(x.dil2) && !x.dil2.sinDil && !x.dil2.soloIM ? `<div class="row calc-row"><div class="grow" id="dzDilSug">${dzDilSug(x)}</div></div>` : ''; }
 function dzDilSug(x) {
   const D = x.dil2, tot = dzTot(x), p = [];
-  if (!dzTieneDil(D) || D.sinDil) return '';
+  if (!dzTieneDil(D) || D.sinDil || D.soloIM) return '';
   if (D.sol) p.push(`Suero: ${dzSolOk(D.sol)}`);
   if (tot && D.cmax) p.push(`Diluir en al menos ${dzF(Math.ceil(tot / D.cmax - 1e-9), 0)} ml`);
   if (tot && D.vmax) p.push(`Pasar en al menos ${dzF(Math.ceil(tot / D.vmax - 1e-9), 0)} min`);
   if (D.txt) p.push(D.txt);
   return p.length ? `<div class="dz-rango"><b>Dilución recomendada</b><br>${p.map(esc).join('<br>')}</div>` : '';
 }
-function dzDilRes(x) {
-  const D = x.dil2, z = S.dz;
-  if (!dzTieneDil(D) || D.sinDil) return '';
-  const ml = dzNum(z.dml), min = dzNum(z.dmin), tot = dzTot(x), u = x.u;
-  if (!z.dsol && !(ml > 0) && !(min > 0)) return '<div class="grow dz-espera">Elige el suero y escribe en cuántos ml y minutos: te digo si la dilución está bien.</div>';
-  const h = [dzSolCheck(D.sol, z.dsol, ml)];
-  if (!z.dsol) h.push(['bajo', 'Falta el suero', 'Elige con qué suero lo vas a diluir']);
-  if (ml != null && !(ml > 0)) h.push(['unidad', 'Revisa los ml', 'Los ml de la dilución deben ser mayores que cero']);
-  if (min != null && !(min > 0)) h.push(['unidad', 'Revisa los minutos', 'Los minutos deben ser mayores que cero']);
-  if (!tot) h.push(['bajo', 'Falta la dosis', 'Escribe la dosis arriba para revisar concentración y velocidad']);
-  let info = '';
-  if (tot && ml > 0) {
-    const ca = (dzNum(z.ca) || 0) * (dzEsMasa(u) ? DZ_MASA[z.cu || u] / DZ_MASA[u] : 1), cv = dzNum(z.cv), mlDroga = ca > 0 && cv > 0 ? tot / (ca / cv) : null, c = tot / ml;
-    if (mlDroga != null && ml + 1e-9 < mlDroga) h.push(['unidad', 'Revisa los ml', `El volumen total (${dzF(ml, 1)} ml) es menor que lo que cargas del medicamento (${dzF(mlDroga, 2)} ml). Escribe el volumen total de la mezcla`]);
-    else if (D.cmax && c > D.cmax * (1 + 1e-6)) h.push(['max', 'Muy concentrado', `Queda a ${dzConc(c, u)}; el máximo es ${dzConc(D.cmax, u)}. Diluye en al menos ${dzF(Math.ceil(tot / D.cmax - 1e-9), 0)} ml`]);
-    else h.push(['ok', '', `Concentración: ${dzConc(c, u)}${D.cmax ? ` (máx ${dzConc(D.cmax, u)})` : ''}`]);
+function dzDilRes(x) { return ''; }
+/* jeringa sugerida y cómo se reparte entre ampollas */
+const dzJer = ml => ml <= 1 ? 1 : ml <= 3 ? 3 : ml <= 5 ? 5 : ml <= 10 ? 10 : ml <= 20 ? 20 : 60;
+const dzMl = ml => dzF(ml, ml < 10 ? 2 : 1);
+function dzFrac(n) {
+  const f = [[0.25, 'un cuarto'], [1 / 3, 'un tercio'], [0.5, 'la mitad'], [2 / 3, 'dos tercios'], [0.75, 'tres cuartos']].find(([v]) => Math.abs(n - v) < 0.01);
+  return f ? f[1] : null;
+}
+function dzAmpTxt(tot, ca, cv, polvo, nombre) {
+  const n = tot / ca, un = polvo ? 'frasco' : 'ampolla', k = Math.round(n), ml = tot / (ca / cv);
+  const comp = m => polvo ? (m > 1 ? 'completos' : 'completo') : (m > 1 ? 'completas' : 'completa');
+  if (Math.abs(n - k) < 0.005 && k >= 1) return `= ${k} ${un}${k > 1 ? 's' : ''} ${comp(k)} de ${nombre}`;
+  if (n < 1) { const fr = dzFrac(n); return `= ${fr ? fr + ' de' : 'parte de'} 1 ${un} de ${nombre} · desecha lo que sobra (${dzMl(cv - ml)} ml)`; }
+  const f = Math.floor(n + 1e-9); return `= ${f} ${un}${f > 1 ? 's' : ''} ${comp(f)} + ${dzMl(ml - f * cv)} ml de otra (${nombre})`;
+}
+/* pasos para preparar: devuelve html (lista numerada) y los hallazgos de la dilución */
+function dzPasos(x, tot, ca, cv) {
+  const z = S.dz, u = x.u, polvo = dzPolvo(x), ef = dzDilEf(x), ml = tot / (ca / cv), D = x.dil2 || {};
+  const nombre = `${dzC(ca, u)} en ${dzTxt(cv)} ml`, pasos = [];
+  const mlh = (v, m) => `${dzF(v / m * 60, 1)} ml/h en bomba · ${dzF(v * 20 / m, 0)} gotas por minuto (macrogotero)`;
+  if (polvo) pasos.push(`Disuelve el frasco con <b>${dzTxt(cv)} ml de agua para inyectables</b> <span class="s">(queda ${esc(dzConc(ca / cv, u))})</span>`);
+  if (ef && ef.k === 'amp') {
+    const c = ef.conc;
+    pasos.push(`Saca ${ef.nAmp === 1 ? 'la ampolla completa' : `${ef.nAmp} ampollas completas`} (${dzMl(ef.nAmp * cv)} ml) y completa con ${DZ_SOLC[ef.sol]} hasta <b>${dzTxt(ef.jer)} ml</b> en la jeringa <span class="s">(queda ${esc(dzConc(c, u))})</span>`);
+    pasos.push(`Da <b>${dzMl(ef.vol)} ml</b> de esa jeringa = ${esc(dzM(tot, u, S.dz.du || u))}${ef.min ? `, lento en ${dzF(ef.min, 0)} min` : ''}`);
+  } else {
+    pasos.push(`Saca <b>${dzMl(ml)} ml</b> con una jeringa de ${dzJer(ml)} ml<div class="s">${esc(dzAmpTxt(tot, ca, cv, polvo, nombre))}</div>`);
+    if (ef && ef.k === 'bolsa') pasos.push(`Agrégalos a una bolsa de <b>${ef.bolsa} ml de ${DZ_SOLC[ef.sol]}</b> y mezcla <span class="s">(≈ ${dzF(ef.vol, 0)} ml en total${ef.agrandada ? ' · bolsa más grande porque la dosis es alta' : ''})</span>`);
+    if (ef && ef.k === 'jer') pasos.push(`Completa con ${DZ_SOLC[ef.sol]} hasta <b>${dzTxt(ef.vol)} ml</b> en la jeringa${ef.nino ? ' <span class="s">(niño: en jeringa y bomba de jeringa, no en bolsa, para no pasar mucho volumen)</span>' : ''}`);
+    if (ef && ef.k === 'man' && !ef.vacio && ef.vol > 0 && ef.sol) pasos.push(`Diluye en ${DZ_SOLC[ef.sol]} hasta <b>${dzF(ef.vol, 1)} ml</b> en total`);
+    if (ef && ef.min > 0) pasos.push(ef.k === 'dir' ? `Inyecta <b>lento, en ${dzF(ef.min, 0)} min</b> <span class="s">(≈ ${dzMl(ml / ef.min)} ml por minuto)</span>` : `Pásalo en <b>${dzF(ef.min, 0)} min</b><div class="s">${esc(mlh(ef.vol, ef.min))}</div>`);
+    if (ef && ef.k === 'man' && ef.vacio) pasos.push('<span class="muted">Elige el suero y escribe ml y minutos para revisar la dilución.</span>');
   }
-  if (tot && min > 0) {
-    const r = tot / min;
-    if (D.vmax && r > D.vmax * (1 + 1e-6)) h.push(['max', 'Muy rápido', `Pasa a ${dzVel(r, u)}; el máximo es ${dzVel(D.vmax, u)}. Pásalo en al menos ${dzF(Math.ceil(tot / D.vmax - 1e-9), 0)} min`]);
-    else h.push(['ok', '', `Velocidad: ${dzVel(r, u)}${D.vmax ? ` (máx ${dzVel(D.vmax, u)})` : ''}`]);
-  }
-  if (ml > 0 && min > 0 && !h.some(e => e && (e[0] === 'max' || e[0] === 'unidad'))) info = `<div class="s" style="margin-top:6px">Programa la bomba a <b>${dzF(ml / min * 60, 1)} ml/h</b> · o ${dzF(ml * 20 / min, 0)} gotas por minuto con macrogotero</div>`;
-  const r = dzVerLista(h, { ok: 'Dilución correcta', bajo: 'Faltan datos', alto: 'Revisa la dilución', max: 'Dilución mal preparada', unidad: 'Revisa los números' }, DZ_SUB_DIL);
-  return `<div class="grow">${r.html}${info}</div>`;
+  if (D.soloIM) pasos.push('Inyecta <b>IM profundo</b> en el glúteo');
+  return { html: `<ol class="dz-pasos">${pasos.map(t => `<li>${t}</li>`).join('')}</ol>`, h: dzDilChecks(x, ef), ef };
 }
 
 /* ---------- Infusión continua ---------- */
@@ -1497,7 +1607,7 @@ function dzNueva(que) {
 }
 function dzElegir(n) {
   const z = dzEstado(), x = (S.dosis || []).find(e => e.n === n);
-  z.sel = x ? n : null; z.dosis = ''; z.porKg = false; z.fr = ''; z.id = ''; z.du = ''; z.cu = ''; z.iu = ''; z.dsol = ''; z.dml = ''; z.dmin = ''; z.isol = '';
+  z.sel = x ? n : null; z.dosis = ''; z.porKg = false; z.fr = ''; z.id = ''; z.du = ''; z.cu = ''; z.iu = ''; z.dsol = ''; z.dml = ''; z.dmin = ''; z.isol = ''; z.dpre = '0'; z.ampEdit = '';
   if (x) { z.ca = dzTxt(x.a); z.cv = dzTxt(x.v); z.ia = dzTxt(x.inf?.a); z.iv = dzTxt(x.inf?.v); }
   render(); window.scrollTo(0, 0);
 }
@@ -2124,6 +2234,8 @@ document.addEventListener('click', async ev => {
     case 'rxCambiar': S.rxSel = null; S.calc = null; render(); setTimeout(() => $('#rxQ')?.focus(), 30); break;
     case 'rxAdd': agregarReceta(); break;
     case 'dzSel': dzElegir(b.dataset.n); break;
+    case 'dzPre': { const z = dzEstado(), x = dzSelX(); if (b.dataset.v === 'otra' && x && z.dpre !== 'otra') { const ef = dzDilEf(x); if (ef) { z.dsol = ef.sol || ''; z.dml = ef.vol > 0 && ef.k !== 'dir' ? dzTxt(Math.round(ef.vol * 10) / 10) : ''; z.dmin = ef.min ? dzTxt(ef.min) : ''; } } z.dpre = b.dataset.v; render(); break; }
+    case 'dzAmpVolver': { const z = dzEstado(), x = dzSelX(); if (x) { z.ca = dzTxt(x.a); z.cv = dzTxt(x.v); z.cu = ''; z.ampEdit = ''; } render(); break; }
     case 'dzSet': { const z = dzEstado(), k = b.dataset.k, v = b.dataset.v; z[k] = k === 'porKg' ? !!v : k === 'got' ? Number(v) : v; render(); break; }
     case 'dzPed': { const z = dzEstado(); z.ped = !z.ped; z.dosis = ''; render(); break; }
     case 'dzUsar': S.dz.dosis = b.dataset.v; S.dz.du = ''; render(); break;
