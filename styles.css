@@ -444,3 +444,14 @@ table.t td.n,table.t th.n{text-align:right;font-variant-numeric:tabular-nums}
 .ven-chip svg{width:13px;height:13px}
 .ven-chip.tag{font-size:13px}
 .gven{text-align:center;margin:-4px 0 10px}.gven .ven-chip{font-size:15px;padding:6px 14px}
+
+/* 2.5.5 · barra fija de avance al contar */
+.cnt-espacio{height:64px}
+.cnt-barra{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tab) + env(safe-area-inset-bottom) + 8px);z-index:25;
+  width:min(560px,calc(100% - 24px));padding:10px 14px 11px;border-radius:14px;background:var(--bar);
+  -webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);box-shadow:0 4px 18px rgba(0,0,0,.25),inset 0 0 0 .5px var(--sep)}
+.cnt-txt{display:flex;align-items:baseline;gap:6px;font-size:16px;margin-bottom:7px}
+.cnt-txt span{margin-left:auto;color:var(--ink2)}
+.cnt-txt span b{color:var(--ink)}
+.cnt-barra .bar{margin:0}
+body:has(#cntBar) .toast{bottom:calc(var(--tab) + 84px + env(safe-area-inset-bottom))}

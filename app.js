@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.5.4';
+const VERSION = '2.5.5';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -640,7 +640,17 @@ function vConteo() {
     </div>
     ${listas || '<div class="empty">No hay medicamentos con ese filtro.</div>'}
     ${cerrado || !faltan ? '' : `<div class="stack"><button class="btn big" data-act="cerrar">Cerrar conteo</button></div>`}
-    ${cerrado ? '' : gf('“Hay N” confirma que coincide con lo que debería haber. Si no queda ninguno, escribe 0.')}`;
+    ${cerrado ? '' : gf('“Hay N” confirma que coincide con lo que debería haber. Si no queda ninguno, escribe 0.')}
+    ${cerrado ? '' : `<div class="cnt-espacio"></div><div class="cnt-barra" id="cntBar">${barraConteoHtml(res)}</div>`}`;
+}
+// Barra fija abajo mientras se cuenta: «12 de 47 contados · quedan 35»
+function barraConteoHtml(res) {
+  const faltan = res.total - res.contados, pct = res.total ? Math.round(res.contados / res.total * 100) : 0;
+  return `<div class="cnt-txt"><b>${res.contados} de ${res.total}</b> contados<span class="${faltan ? '' : 'ok-t'}">${faltan ? `quedan <b>${faltan}</b>` : '✓ listos para cerrar'}</span></div><div class="bar"><b style="width:${pct}%"></b></div>`;
+}
+function actualizarBarraConteo() {
+  const el = $('#cntBar'); if (!el) return;
+  el.innerHTML = barraConteoHtml(resumenConteo(S.fecha, S.campo));
 }
 
 const debounceCnt = {};
@@ -654,6 +664,7 @@ function guardarConteo(id, valor) {
   if (v !== '' && Number(v) === actual) return;
   const it = itemPorId(id);
   registrar('count', { k: campo, item: id, val: v === '' ? '' : Number(v), desc: `${CONTEOS[campo].corto}: ${it.nom} = ${v === '' ? '(borrado)' : v}` });
+  actualizarBarraConteo();
   if (v === '') return;
   const f = filaCompleta(S.fecha, id), dif = campo === 'rl' ? f.difL : f.difN;
   if (campo === 'rn' ? dif : dif < 0) {
@@ -734,7 +745,8 @@ function vGuia() {
       <div class="estado">${html}</div>
       <div class="gbtns">${guiaBotones(esp, actual)}</div>
     </div>
-    <div class="guia-nav"><button class="btn plain" data-act="guiaPrev" ${S.guia.idx === 0 ? 'disabled' : ''}>Anterior</button><button class="btn plain" data-act="guiaSkip">Saltar</button></div>`;
+    <div class="guia-nav"><button class="btn plain" data-act="guiaPrev" ${S.guia.idx === 0 ? 'disabled' : ''}>Anterior</button><button class="btn plain" data-act="guiaSkip">Saltar</button></div>
+    <div class="cnt-espacio"></div><div class="cnt-barra" id="cntBar">${barraConteoHtml(resumenConteo(S.fecha, S.campo))}</div>`;
 }
 
 /* ---------- Vista: Recetas ---------- */
