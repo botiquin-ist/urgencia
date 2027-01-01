@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.5.8';
+const VERSION = '2.5.9';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -792,20 +792,23 @@ function vRecetas() {
   const segBtn = k => `<button data-act="turnoRx" data-t="${k}" class="${k === t ? 'on' : ''}">${TURNOS[k]}<small>${d.close[k] ? 'Entregado' : esc(primerNombre(d.resp[k]?.name) || 'Sin responsable')}</small></button>`;
 
   let nueva = '';
-  if (!cerrado && !sel) nueva = `${gh('Nueva receta')}
+  const curso = S.rxCurso && S.rxCurso.turno === t && S.rxCurso.fecha === S.fecha ? S.rxCurso : null;
+  const cursoCard = curso ? `<div class="group rx-curso"><div class="row"><span class="sq green">${SVG.check}</span><div class="grow"><div class="t"><b>Receta${curso.ref ? ' N° ' + esc(curso.ref) : ''} en curso</b> · ${pl(curso.items.length, 'medicamento')}</div><div class="s">${curso.items.map(x => `${esc(x.nom)} ×${x.q}`).join(' · ')}</div></div></div>
+      <div class="row"><div class="grow s">¿Trae otro medicamento? Búscalo abajo y se agrega a esta misma receta.</div><button class="btn sm" data-act="rxTerminar">Terminar receta</button></div></div>` : '';
+  if (!cerrado && !sel) nueva = `${cursoCard}${gh(curso ? 'Agregar otro medicamento a la receta' : 'Nueva receta')}
     <div class="search" style="margin-bottom:12px">${SVG.lupa}<input id="rxQ" type="search" placeholder="Buscar medicamento" value="${esc(S.rxQ)}" autocomplete="off"></div>
     ${top.length && !q ? `<div class="quick">${top.map(i => `<button data-act="rxPick" data-id="${esc(i.id)}">${nom(i)}</button>`).join('')}</div>` : ''}
     ${q ? `<div class="group pick" id="rxRes">${res.length ? res.map(i => { const dp = disponible(i.id, t); return `<button class="row tap" data-act="rxPick" data-id="${esc(i.id)}"><div class="grow"><div class="t">${nom(i)}</div><div class="s">${esc(i.pres)}${dp != null ? ` · ${dp} disponibles` : ''}</div></div>${SVG.chev}</button>`; }).join('') : '<div class="empty">Sin resultados</div>'}</div>` : '<div style="height:16px"></div>'}`;
-  if (!cerrado && sel) nueva = `${gh('Nueva receta')}
+  if (!cerrado && sel) nueva = `${cursoCard}${gh(curso ? 'Agregar otro medicamento a la receta' : 'Nueva receta')}
     <div class="group tight"><div class="row"><span class="sq pink">${SVG.pill}</span><div class="grow"><div class="t b">${nom(sel)}</div><div class="s">${esc(sel.pres)} · ${disp == null ? 'sin conteo' : `${disp} disponibles`}</div></div><button class="btn sm" data-act="rxCambiar">Cambiar</button></div></div>
     ${calculadoraHtml(sel)}
     <div class="group tight">
       <label class="row"><div class="grow t">Cantidad</div><input class="rin" id="rxCant" type="text" inputmode="numeric" value="${S.calc?.total ?? ''}" placeholder="0" aria-label="Cantidad a entregar"><span class="muted">${unidad(sel.pres)}</span></label>
       <div class="row rx-stock" id="rxStock">${rxStockHtml(sel, disp, S.calc?.total)}</div>
-      <label class="row"><div class="grow t">N° de receta</div><input class="rin" id="rxRef" type="text" placeholder="Opcional" aria-label="Número de receta o atención"></label>
+      <label class="row"><div class="grow t">N° de receta</div><input class="rin" id="rxRef" type="text" placeholder="Opcional" value="${esc(curso?.ref || '')}" aria-label="Número de receta o atención"></label>
     </div>
     ${S.calc?.usada ? gf(`Indicación: ${esc(calcTexto(S.calc, sel))}`) : ''}
-    <div class="stack" style="margin-top:16px"><button class="btn primary big" data-act="rxAdd">Agregar receta</button></div>`;
+    <div class="stack" style="margin-top:16px"><button class="btn primary big" data-act="rxAdd">${curso ? 'Agregar a la receta' : 'Agregar receta'}</button></div>`;
 
   main().innerHTML = `
     ${lt('Recetas', `Lo entregado en el ${TURNOS[t]}`)}
@@ -1515,6 +1518,9 @@ function agregarReceta() {
   const go = () => {
     registrar('rx', { k: S.turnoRx, item: sel.id, val: q, ref, ind, desc: `Receta ${TURNOS[S.turnoRx]}: ${sel.nom} x${q}${ind ? ' (' + ind + ')' : ''}${ref ? ' N° ' + ref : ''}` });
     S.rxSel = null; S.rxQ = ''; S.calc = null;
+    const c = S.rxCurso, mismo = c && c.turno === S.turnoRx && c.fecha === S.fecha && c.ref === ref;
+    S.rxCurso = mismo ? c : { turno: S.turnoRx, fecha: S.fecha, ref, items: [] };
+    S.rxCurso.items.push({ nom: lindo(sel.nom), q });
     const quedan = disponible(sel.id, S.turnoRx);
     toast(`Receta agregada: ${lindo(sel.nom)} ×${q}${quedan != null ? ` · quedan ${quedan}` : ''}`, 3500); render();
   };
@@ -1573,10 +1579,11 @@ document.addEventListener('click', async ev => {
       debounceCnt[id] = setTimeout(() => { guardarConteo(id, inp.value); renderSeguro(); }, 700);
       break;
     }
-    case 'turnoRx': S.turnoRx = b.dataset.t; render(); break;
+    case 'turnoRx': S.turnoRx = b.dataset.t; S.rxCurso = null; render(); break;
     case 'rxPick': S.rxSel = b.dataset.id; S.rxQ = ''; S.calc = null; render(); setTimeout(() => $('#rxCant')?.focus(), 30); break;
     case 'rxCambiar': S.rxSel = null; S.calc = null; render(); setTimeout(() => $('#rxQ')?.focus(), 30); break;
     case 'rxAdd': agregarReceta(); break;
+    case 'rxTerminar': { const c = S.rxCurso; S.rxCurso = null; toast(c ? `Receta${c.ref ? ' N° ' + c.ref : ''} lista · ${pl(c.items.length, 'medicamento')}` : 'Receta lista'); render(); break; }
     case 'rxDel': {
       const r = dia(S.fecha).rx.get(b.dataset.id), it = itemPorId(r.item);
       const antes = disponible(r.item, r.turno);
