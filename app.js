@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.5.9';
+const VERSION = '2.6.0';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -262,6 +262,7 @@ async function localApi(action, p) {
     case 'bloquear': db.bloq = (db.bloq || []).filter(x => x !== p.nombre); if (p.bloquear) db.bloq.push(p.nombre); return ret({});
     case 'sendSemanal': return ret({ msg: 'En modo demostración no se envían correos.' });
     case 'sendReport': return ret({ msg: 'En modo demostración no se envían correos.' });
+    case 'dosis': return ret({ items: DZ_DEMO });
     case 'getControlados': return ret({ controlados: Object.assign({ items: CTRL_BASE, actualizado: '', por: '', base: 'datos de ejemplo' }, db.ctrl || {}, { correo: { nombre: 'Ejemplo', para: 'destino@ejemplo.cl', desde: '' } }), historial: db.ctrlHist || [] });
     case 'saveControlados': {
       const ahora = new Date(), f = `${ymd(ahora)} ${pad(ahora.getHours())}:${pad(ahora.getMinutes())}`;
@@ -979,6 +980,7 @@ function vMas() {
   if (sub === 'clave') return vClave();
   if (sub === 'instalar') { S.masSub = null; instalarApp(); }
   if (sub === 'ajustes') return vAjustes();
+  if (sub === 'dosis') return vDosis();
   const m = (k, color, icon, t, s) => filaMenu('sub', `data-sub="${k}"`, color, icon, t, s);
   main().innerHTML = `
     ${lt('Más')}
@@ -991,6 +993,8 @@ function vMas() {
       ${m('hist', 'red', SVG.cal, 'Días anteriores')}
       ${m('log', 'gray', SVG.list, 'Actividad', 'Quién hizo qué y a qué hora')}
     </div>
+    ${gh('Herramientas')}
+    <div class="group">${m('dosis', 'teal', SVG.calc, 'Calculadora de dosis', 'Dosis, ml a cargar, dilución, goteo · adulto y niño')}</div>
     ${gh('Encargados')}
     <div class="group">
       ${m('cat', 'green', SVG.pill, 'Medicamentos', `${activos().length} en la lista`)}
@@ -1009,6 +1013,231 @@ function vMas() {
     <p class="gf" style="text-align:center">Botiquín Urgencia ${VERSION}</p>`;
 }
 const volver = (t, sub = '') => `<button class="back" data-act="sub" data-sub="">${SVG.chevL}Más</button>${lt(t, sub)}`;
+/* =====================================================================
+   Calculadora de dosis (2.6.0)
+   Los datos (dosis, diluciones, fuentes) viven en el servidor: acción «dosis».
+   Los datos del paciente NO se guardan: quedan solo en memoria.
+   ===================================================================== */
+const DZ_ORIG = { b: 'Botiquín', c: 'Carro de paro', k: 'Caja fuerte' };
+const DZ_DU = ['mcg/kg/min', 'mcg/min', 'mg/min', 'mg/h', 'mg/kg/h', 'mcg/kg/h', 'UI/h', 'UI/kg/h', 'mEq/h'];
+const DZ_DEMO = [{ n: 'Paracetamol EV (ejemplo)', p: '1 g / 100 ml frasco', u: 'mg', a: 1000, v: 100, o: 'b', g: 'Ejemplo de demostración', ver: 0, max1: 1000, maxDia: 4000, maxKg: 15,
+  d: [['Dolor / fiebre', '> 50 kg: 1 g cada 6 h · ≤ 50 kg: 15 mg/kg']], dil: 'Pasar en 15 min.', f: [], ped: { kg: [15, 15], tope: 1000, ver: 0, txt: '15 mg/kg cada 6 h' } }];
+const dzNum = v => { const s = String(v ?? '').replace(',', '.').trim(); if (!s) return null; const n = Number(s); return isFinite(n) ? n : null; };
+const dzF = (n, d = 2) => n == null || !isFinite(n) ? '—' : n.toLocaleString('es-CL', { maximumFractionDigits: d });
+const dzTxt = n => n == null ? '' : String(n).replace('.', ',');
+function dzEstado() {
+  return S.dz || (S.dz = { tab: 'med', ped: false, q: '', filtro: '', sel: null, peso: '', talla: '', edad: '', sexo: 'H', crea: '',
+    dosis: '', porKg: false, ca: '', cv: '', id: '', ia: '', iv: '', vol: '', t: '', tu: 'min', got: 20, ga: '', gu: 'mg', gv: '', gd: '', gdu: 'mcg/kg/min' });
+}
+const dzSelX = () => S.dz && S.dz.sel && (S.dosis || []).find(e => e.n === S.dz.sel);
+const dzTags = x => x.o.split('').filter(c => DZ_ORIG[c] && (c !== 'k' || esDuenoControlados()))
+  .map(c => `<span class="tag ${c === 'c' ? 'bad' : c === 'k' ? 'low' : 'info'} dz-tag">${DZ_ORIG[c]}</span>`).join('');
+const dzIn = (k, ph = '', w = '') => `<input class="rin dz-n" data-k="${k}" inputmode="decimal" value="${esc(S.dz[k] ?? '')}" placeholder="${ph}" aria-label="${k}"${w ? ` style="width:${w}"` : ''}>`;
+const dzSeg = (k, opts) => `<div class="seg dz-seg">${opts.map(([v, t]) => `<button data-act="dzSet" data-k="${k}" data-v="${v}" class="${String(S.dz[k]) === String(v) ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+const dzAlertas = av => av.map(([c, t]) => `<div class="dz-alerta ${c}">${c === 'bad' ? '⚠ ' : ''}${esc(t)}</div>`).join('');
+
+async function vDosis() {
+  const z = dzEstado();
+  if (!S.dosis || S.dosisDe !== S.user) {
+    main().innerHTML = volver('Calculadora de dosis') + '<div class="group"><div class="empty">Cargando medicamentos…</div></div>';
+    try { S.dosis = (await api('dosis')).items || []; } catch (e) { S.dosis = []; toast(e.message, 4000); }
+    S.dosisDe = S.user;
+    if (S.view === 'mas' && S.masSub === 'dosis') vDosis();
+    return;
+  }
+  const tabs = [['med', 'Medicamentos'], ['got', 'Goteo'], ['pac', 'Paciente']];
+  const cuerpo = z.tab === 'got' ? dzGoteoHtml() : z.tab === 'pac' ? dzPacHtml() : dzSelX() ? dzFichaHtml(dzSelX()) : dzListaHtml();
+  main().innerHTML = volver('Calculadora de dosis', 'Botiquín, carro de paro' + (esDuenoControlados() ? ' y caja fuerte' : '')) + `
+    <div class="seg">${tabs.map(([k, t]) => `<button data-act="dzSet" data-k="tab" data-v="${k}" class="${z.tab === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div class="group tight"><button class="row tap dz-modo ${z.ped ? 'on' : ''}" data-act="dzPed"><div class="grow"><div class="t b">${z.ped ? 'Modo pediátrico ACTIVADO' : 'Modo pediátrico'}</div><div class="s">${z.ped ? 'Dosis por kilo con tope máximo · toca para volver a adulto' : 'Toca para calcular dosis de niños por kilo'}</div></div><span class="dz-sw ${z.ped ? 'on' : ''}"></span></button></div>
+    <div class="dz-aviso">Guía de referencia. No reemplaza la indicación médica ni el protocolo de IST. Antes de administrar revisa: paciente, medicamento, dosis, vía y hora.</div>
+    <div id="dz">${cuerpo}</div>`;
+}
+
+/* ---------- Lista con buscador ---------- */
+function dzLista() {
+  const z = S.dz, q = normNombre(z.q), dueno = esDuenoControlados();
+  return (S.dosis || []).filter(x => (dueno || /[bc]/.test(x.o)) && (!z.filtro || x.o.includes(z.filtro)) && (!q || normNombre(`${x.n} ${x.p} ${x.g}`).includes(q)));
+}
+function dzListaHtml() {
+  const z = S.dz, chips = [['', 'Todos'], ['b', 'Botiquín'], ['c', 'Carro de paro']].concat(esDuenoControlados() ? [['k', 'Caja fuerte']] : []);
+  return `<div class="search" style="margin-bottom:10px">${SVG.lupa}<input id="dzQ" type="search" placeholder="Buscar medicamento" value="${esc(z.q)}" autocomplete="off"></div>
+    <div class="opts scroll dz-chips">${chips.map(([k, t]) => `<button class="${z.filtro === k ? 'on' : ''}" data-act="dzSet" data-k="filtro" data-v="${k}">${t}</button>`).join('')}</div>
+    <div id="dzLista">${dzListaItems()}</div>`;
+}
+function dzListaItems() {
+  const l = dzLista(), z = S.dz;
+  if (!(S.dosis || []).length) return `<div class="group"><div class="empty">No se pudieron cargar los medicamentos.</div><div class="stack"><button class="btn" data-act="dzRecargar">Reintentar</button></div></div>`;
+  if (!l.length) return '<div class="group"><div class="empty">No se encontró. Prueba con otra palabra.</div></div>';
+  const grupos = {}; l.forEach(x => (grupos[x.g] = grupos[x.g] || []).push(x));
+  return Object.entries(grupos).map(([g, xs]) => gh(esc(g)) + `<div class="group">${xs.map(x => {
+    const sub = z.ped ? (x.ped ? (x.ped.no ? '<span class="bad-t">No usar en niños</span>' : 'Tiene dosis pediátrica') : '<span class="muted">Sin dosis pediátrica de referencia</span>') : esc(x.p);
+    return `<button class="row tap" data-act="dzSel" data-n="${esc(x.n)}"><div class="grow"><div class="t">${esc(x.n)}</div><div class="s">${sub}</div></div>${dzTags(x)}${SVG.chev}</button>`;
+  }).join('')}</div>`).join('');
+}
+
+/* ---------- Ficha del medicamento ---------- */
+function dzFichaHtml(x) {
+  const z = S.dz, P = x.ped;
+  const link = ([t, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>`;
+  const sec = (t, v, cls = '') => v ? `<div class="row dz-sec ${cls}"><div class="grow"><div class="dz-k">${t}</div><div class="dz-v">${esc(v)}</div></div></div>` : '';
+  const verif = (ver, f) => `<div class="row dz-sec"><div class="grow">${ver ? '<span class="tag ok">✓ Dosis confirmada con la fuente</span>' : '<span class="tag low">Dosis de referencia: revisa la ficha técnica</span>'}${(f || []).length ? `<div class="s dz-f">Fuente: ${f.map(link).join(' · ')}</div>` : ''}</div></div>`;
+  let dosisHtml;
+  if (z.ped) {
+    dosisHtml = P ? sec(P.no ? '⚠ En niños' : 'Dosis pediátrica', P.txt, P.no ? 'dz-no' : 'dz-pedsec') + verif(P.ver, P.f || x.f)
+      : `<div class="row dz-sec dz-no"><div class="grow"><div class="dz-k">Niños</div><div class="dz-v">Sin dosis pediátrica de referencia: consultar al médico.</div></div></div>`;
+  } else dosisHtml = x.d.map(([i, t]) => sec(esc(i), t)).join('') + verif(x.ver, x.f);
+  const calc = x.a == null ? '' : z.ped ? (P && P.kg ? dzCalcHtml(x) : '') : dzCalcHtml(x);
+  const inf = z.ped ? (P && P.inf && x.inf ? dzInfHtml(x) : '') : (x.inf ? dzInfHtml(x) : '');
+  return `<button class="btn plain sm dz-volver" data-act="dzSel" data-n="">${SVG.chevL}Todos los medicamentos</button>
+    <div class="group"><div class="row"><div class="grow"><div class="t b dz-nom">${esc(x.n)}</div><div class="s">${esc(x.p)}</div><div class="dz-tags">${dzTags(x)}</div></div></div>
+      ${dosisHtml}${sec('Dilución y administración', x.dil)}${sec('Riñón', x.renal)}${sec('Precauciones', x.ojo)}</div>
+    ${calc}${inf}`;
+}
+
+/* ---------- Cálculo de dosis → ml / ampollas / comprimidos ---------- */
+function dzCalcHtml(x) {
+  const z = S.dz, iny = x.v != null, kgFijo = z.ped;
+  return gh(z.ped ? 'Calcular dosis pediátrica' : 'Calcular dosis') + `<div class="group">
+    ${iny ? `<div class="row calc-row"><div class="lbl">Concentración (revisa que sea la ampolla que tienes en la mano)</div><div class="row-flex dz-in">${dzIn('ca')}<span class="muted">${esc(x.u)} en</span>${dzIn('cv')}<span class="muted">ml</span></div></div>` : ''}
+    <div class="row calc-row"><div class="lbl">Peso del ${z.ped ? 'niño' : 'paciente'}${z.ped ? ' (obligatorio)' : ''}</div><div class="row-flex dz-in">${dzIn('peso', '—')}<span class="muted">kg</span>${z.ped ? '' : `<span class="muted">· edad</span>${dzIn('edad', '—', '64px')}<span class="muted">años</span>`}</div></div>
+    <div class="row calc-row"><div class="lbl">Dosis indicada</div><div class="row-flex dz-in">${dzIn('dosis', '0')}${kgFijo ? `<span class="muted">${esc(x.u)}/kg</span>` : `<div class="seg dz-seg"><button data-act="dzSet" data-k="porKg" data-v="" class="${z.porKg ? '' : 'on'}">${esc(x.u)}</button><button data-act="dzSet" data-k="porKg" data-v="1" class="${z.porKg ? 'on' : ''}">${esc(x.u)}/kg</button></div>`}</div>
+      ${z.ped && x.ped?.kg ? `<div class="opts" style="margin-top:10px">${[...new Set(x.ped.kg)].map(v => `<button data-act="dzUsar" data-v="${dzTxt(v)}">Usar ${dzTxt(v)} ${esc(x.u)}/kg</button>`).join('')}</div>` : ''}</div>
+    <div class="row calc-row" id="dzRes">${dzCalcRes(x)}</div></div>`;
+}
+function dzCalcRes(x) {
+  const z = S.dz, P = x.ped, peso = dzNum(z.peso), d = dzNum(z.dosis), porKg = z.ped || z.porKg, u = x.u, iny = x.v != null;
+  const ca = iny ? dzNum(z.ca) : x.a, cv = iny ? dzNum(z.cv) : null;
+  if (z.ped && !(peso > 0)) return '<div class="s bad-t">Escribe el peso del niño para calcular.</div>';
+  if (!(d > 0)) return `<div class="s">Escribe la dosis indicada para ver ${iny ? 'cuántos ml cargar' : 'cuánto dar'}.</div>`;
+  if (porKg && !(peso > 0)) return '<div class="s bad-t">Escribe el peso para calcular por kilo.</div>';
+  const tot = porKg ? d * peso : d, xkg = peso > 0 ? tot / peso : null, av = [], e = 1e-9;
+  if (z.ped) {
+    if (P.kg && xkg > P.kg[1] + e) av.push(['bad', `Pasa la dosis pediátrica: máx ${dzTxt(P.kg[1])} ${u}/kg`]);
+    if (P.kg && xkg < P.kg[0] - e) av.push(['low', `Bajo la dosis pediátrica habitual (${dzTxt(P.kg[0])} ${u}/kg)`]);
+    if (P.tope != null && tot > P.tope + e) av.push(['bad', `Pasa el tope por dosis: ${dzF(P.tope)} ${u} (usa ${dzF(P.tope)} ${u})`]);
+    if (P.minAbs != null && tot < P.minAbs - e) av.push(['low', `Bajo el mínimo por dosis: ${dzF(P.minAbs)} ${u}`]);
+    if (peso > 0 && P.tope == null && x.max1 != null && tot > x.max1 + e) av.push(['bad', `Pasa la dosis máxima de adulto (${dzF(x.max1)} ${u})`]);
+  } else {
+    if (x.max1 != null && tot > x.max1 + e) av.push(['bad', `Pasa el máximo por dosis: ${dzF(x.max1)} ${u}`]);
+    if (x.maxDia != null && tot > x.maxDia + e) av.push(['bad', `Pasa el máximo de todo el día: ${dzF(x.maxDia)} ${u}`]);
+    if (x.maxKg != null && xkg != null && xkg > x.maxKg + e) av.push(['bad', `Pasa ${dzTxt(x.maxKg)} ${u}/kg: para ${dzF(peso, 1)} kg el máximo es ${dzF(Math.min(x.maxKg * peso, x.tope ?? Infinity))} ${u}`]);
+    else if (x.tope != null && tot > x.tope + e) av.push(['bad', `Pasa el tope de ${dzF(x.tope)} ${u}`]);
+    if (x.min1 != null && tot < x.min1 - e) av.push(['low', `${x.minTxt || 'Bajo la dosis habitual'} (mín ${dzF(x.min1)} ${u})`]);
+    if (x.mayor && ((dzNum(z.edad) || 0) >= 65 || (peso > 0 && peso < 50)) && tot > x.mayor + e) av.push(['bad', `En ≥ 65 años o < 50 kg la dosis es ${x.mayor} ${u}`]);
+    if (x.pesoIdeal) { const pc = dzPaciente(); if (pc.ajustado) av.push(['low', `Paciente con sobrepeso: calcula con el peso ajustado ${dzF(pc.ajustado, 1)} kg (pestaña Paciente)`]); }
+  }
+  let linea = '';
+  if (iny) {
+    if (!(ca > 0 && cv > 0)) return '<div class="s bad-t">Revisa la concentración de la ampolla.</div>';
+    const c = ca / cv, ml = tot / c, amp = tot / ca;
+    linea = `<div class="dz-big">${dzF(ml)} ml</div><div class="s">${dzF(tot, 3)} ${u}${porKg ? ` (${dzTxt(d)} ${u}/kg × ${dzF(peso, 1)} kg)` : ''} · ${dzF(c, 3)} ${u}/ml · ${dzF(amp)} ${amp <= 1 ? 'ampolla' : 'ampollas'}</div>`;
+    if (ml < 0.1) av.push(['low', 'Menos de 0,1 ml: diluye primero para medir con exactitud']);
+    if (x.cmax) linea += `<div class="s">Diluir en ≥ ${dzF(Math.ceil(tot / x.cmax), 0)} ml${x.vmax ? ` y pasar en ≥ ${dzF(Math.ceil(tot / x.vmax), 0)} min` : ''}</div>`;
+  } else {
+    const n = tot / x.a, uni = u === 'puff' ? 'puff' : n === 1 ? 'comprimido' : 'comprimidos';
+    linea = `<div class="dz-big">${dzF(n)} ${uni}</div><div class="s">${dzF(tot, 3)} ${u}${porKg ? ` (${dzTxt(d)} ${u}/kg × ${dzF(peso, 1)} kg)` : ''}</div>`;
+    if (u !== 'comp' && u !== 'puff' && Math.abs(n * 2 - Math.round(n * 2)) > 1e-6) av.push(['low', 'No da un número exacto de comprimidos (mínimo medio comprimido)']);
+  }
+  const hayMax = z.ped ? (P.kg || P.tope != null) : (x.max1 != null || x.maxDia != null || x.maxKg != null || x.tope != null);
+  const fin = av.length ? dzAlertas(av) : hayMax ? '<div class="dz-alerta ok">Dentro del rango de la fuente</div>' : '<div class="dz-alerta mute">Sin máximo registrado: confirma con la indicación médica</div>';
+  return `<div class="grow">${linea}${fin}</div>`;
+}
+
+/* ---------- Infusión continua ---------- */
+function dzInfHtml(x) {
+  const z = S.dz, i = Object.assign({}, x.inf, z.ped ? x.ped.inf : {});
+  return gh('Infusión continua') + `<div class="group">
+    <div class="row calc-row"><div class="lbl">Preparación sugerida: ${esc(x.inf.txt || '')}</div><div class="row-flex dz-in">${dzIn('ia')}<span class="muted">${esc(x.u)} en</span>${dzIn('iv')}<span class="muted">ml</span></div></div>
+    <div class="row calc-row"><div class="lbl">Dosis (rango ${dzTxt(i.min)}–${dzTxt(i.max)} ${esc(i.du)})</div><div class="row-flex dz-in">${dzIn('id', '0')}<span class="muted">${esc(i.du)}</span></div>
+      ${/kg/.test(i.du) ? `<div class="s" style="margin-top:6px">Con el peso escrito arriba: ${dzNum(z.peso) ? dzF(dzNum(z.peso), 1) + ' kg' : '<span class="bad-t">falta el peso</span>'}</div>` : ''}</div>
+    <div class="row calc-row" id="dzInfRes">${dzInfRes(x.u, i.du, z.ia, z.iv, z.id, z.peso, i)}</div></div>`;
+}
+function dzInfRes(u, du, a, v, d, peso, rango) {
+  a = dzNum(a); v = dzNum(v); d = dzNum(d); peso = dzNum(peso);
+  const m = String(du).match(/^(mcg|mg|UI|mEq)(\/kg)?\/(min|h)$/);
+  if (!(a > 0 && v > 0)) return '<div class="s">Escribe la preparación (cantidad y ml de la bolsa).</div>';
+  if (!(d > 0)) return '<div class="s">Escribe la dosis para ver los ml/h de la bomba.</div>';
+  if (!m) return '<div class="s bad-t">Unidad no reconocida.</div>';
+  const conv = { 'mcg>mg': 0.001, 'mg>mcg': 1000 }, k = m[1] === u ? 1 : conv[`${m[1]}>${u}`];
+  if (!k) return `<div class="s bad-t">La unidad de la dosis (${esc(m[1])}) no calza con la preparación (${esc(u)}).</div>`;
+  if (m[2] && !(peso > 0)) return '<div class="s bad-t">Falta el peso para una dosis por kilo.</div>';
+  const porHora = d * (m[2] ? peso : 1) * (m[3] === 'min' ? 60 : 1) * k, mlh = porHora / (a / v), av = [];
+  if (rango && rango.max != null && d > rango.max + 1e-9) av.push(['bad', `Sobre el rango habitual (máx ${dzTxt(rango.max)} ${du})`]);
+  if (rango && rango.min != null && d < rango.min - 1e-9) av.push(['low', `Bajo el rango habitual (mín ${dzTxt(rango.min)} ${du})`]);
+  return `<div class="grow"><div class="dz-big">${dzF(mlh, 1)} ml/h</div><div class="s">${dzF(porHora, 3)} ${esc(u)}/h · concentración ${dzF(a / v, 3)} ${esc(u)}/ml</div>${dzAlertas(av)}</div>`;
+}
+
+/* ---------- Goteo ---------- */
+function dzGoteoHtml() {
+  const z = S.dz;
+  return gh('Goteo por volumen y tiempo') + `<div class="group">
+    <div class="row calc-row"><div class="lbl">Volumen a pasar</div><div class="row-flex dz-in">${dzIn('vol', '0')}<span class="muted">ml</span></div></div>
+    <div class="row calc-row"><div class="lbl">En cuánto tiempo</div><div class="row-flex dz-in">${dzIn('t', '0')}${dzSeg('tu', [['min', 'minutos'], ['h', 'horas']])}</div></div>
+    <div class="row calc-row"><div class="lbl">Equipo</div>${dzSeg('got', [[20, 'Macrogotero · 20 gotas/ml'], [60, 'Microgotero · 60']])}</div>
+    <div class="row calc-row" id="dzGotRes">${dzGotRes()}</div></div>
+  ${gh('Infusión por dosis · cualquier medicamento')}<div class="group">
+    <div class="row calc-row"><div class="lbl">Preparación</div><div class="row-flex dz-in">${dzIn('ga', 'cantidad')}<select class="dz-sel" data-k="gu" aria-label="Unidad">${['mg', 'mcg', 'UI', 'mEq'].map(u => `<option ${z.gu === u ? 'selected' : ''}>${u}</option>`).join('')}</select><span class="muted">en</span>${dzIn('gv', 'ml')}<span class="muted">ml</span></div></div>
+    <div class="row calc-row"><div class="lbl">Dosis</div><div class="row-flex dz-in">${dzIn('gd', '0')}<select class="dz-sel" data-k="gdu" aria-label="Unidad de dosis">${DZ_DU.map(u => `<option ${z.gdu === u ? 'selected' : ''}>${u}</option>`).join('')}</select></div></div>
+    <div class="row calc-row"><div class="lbl">Peso (si la dosis es por kilo)</div><div class="row-flex dz-in">${dzIn('peso', '—')}<span class="muted">kg</span></div></div>
+    <div class="row calc-row" id="dzGenRes">${dzInfRes(z.gu, z.gdu, z.ga, z.gv, z.gd, z.peso, null)}</div></div>`;
+}
+function dzGotRes() {
+  const z = S.dz, vol = dzNum(z.vol), t = dzNum(z.t);
+  if (!(vol > 0 && t > 0)) return '<div class="s">Escribe el volumen y el tiempo.</div>';
+  const min = t * (z.tu === 'h' ? 60 : 1), mlh = vol / min * 60, gpm = vol * Number(z.got) / min;
+  return `<div class="grow"><div class="dz-big">${dzF(mlh, 1)} ml/h</div><div class="s"><b>${dzF(gpm, 0)} gotas por minuto</b> (${dzF(gpm / 4, 1)} cada 15 s)${gpm > 0 ? ` · 1 gota cada ${dzF(60 / gpm, 1)} s` : ''}</div></div>`;
+}
+
+/* ---------- Paciente: IMC, peso ideal/ajustado, superficie, función renal ---------- */
+function dzPaciente() {
+  const z = S.dz, peso = dzNum(z.peso), talla = dzNum(z.talla), edad = dzNum(z.edad), crea = dzNum(z.crea), r = {};
+  if (peso > 0 && talla > 0) {
+    const m = talla / 100; r.imc = peso / (m * m);
+    r.ideal = Math.max((z.sexo === 'M' ? 45.5 : 50) + 0.9055 * (talla - 152.4), 1);
+    if (peso > 1.2 * r.ideal) r.ajustado = r.ideal + 0.4 * (peso - r.ideal);
+    r.sc = Math.sqrt(talla * peso / 3600);
+  }
+  if (peso > 0 && edad > 0 && crea > 0) {
+    const pu = r.ajustado || peso; r.clcr = (140 - edad) * pu / (72 * crea) * (z.sexo === 'M' ? 0.85 : 1); r.pesoCl = r.ajustado ? 'ajustado' : 'real';
+  }
+  return r;
+}
+function dzPacHtml() {
+  return gh('Datos del paciente') + `<div class="group">
+    <div class="row calc-row"><div class="lbl">Peso y talla</div><div class="row-flex dz-in">${dzIn('peso', '—')}<span class="muted">kg</span>${dzIn('talla', '—')}<span class="muted">cm</span></div></div>
+    <div class="row calc-row"><div class="lbl">Edad y sexo</div><div class="row-flex dz-in">${dzIn('edad', '—', '64px')}<span class="muted">años</span>${dzSeg('sexo', [['H', 'Hombre'], ['M', 'Mujer']])}</div></div>
+    <div class="row calc-row"><div class="lbl">Creatinina (para la función renal)</div><div class="row-flex dz-in">${dzIn('crea', '—')}<span class="muted">mg/dl</span></div></div>
+    <div class="row calc-row" id="dzPacRes">${dzPacRes()}</div></div>
+    ${gf('Estos datos no se guardan: se borran al cerrar la app. Fórmulas: IMC; peso ideal de Devine; peso ajustado = ideal + 0,4 × (real − ideal); superficie de Mosteller; Cockcroft-Gault.')}`;
+}
+function dzPacRes() {
+  const r = dzPaciente(), out = [];
+  if (r.imc) {
+    const cat = r.imc < 18.5 ? ['low', 'bajo peso'] : r.imc < 25 ? ['ok', 'normal'] : r.imc < 30 ? ['low', 'sobrepeso'] : ['bad', 'obesidad'];
+    out.push(`<div class="dz-fila"><span>IMC</span><b>${dzF(r.imc, 1)}</b> <span class="tag ${cat[0]}">${cat[1]}</span></div>`);
+    out.push(`<div class="dz-fila"><span>Peso ideal</span><b>${dzF(r.ideal, 1)} kg</b></div>`);
+    if (r.ajustado) out.push(`<div class="dz-fila"><span>Peso ajustado</span><b>${dzF(r.ajustado, 1)} kg</b> <span class="s">(usar en gentamicina y otros por kilo)</span></div>`);
+    out.push(`<div class="dz-fila"><span>Superficie corporal</span><b>${dzF(r.sc, 2)} m²</b></div>`);
+  }
+  if (r.clcr) {
+    const c = r.clcr, est = c >= 90 ? ['ok', 'normal'] : c >= 60 ? ['ok', 'leve baja'] : c >= 30 ? ['low', 'moderada: revisar ajustes'] : c >= 15 ? ['bad', 'grave: ajustar dosis'] : ['bad', 'falla renal'];
+    out.push(`<div class="dz-fila"><span>Función renal (ClCr)</span><b>${dzF(c, 0)} ml/min</b> <span class="tag ${est[0]}">${est[1]}</span></div><div class="s">Con peso ${r.pesoCl}. Los ajustes por riñón aparecen en la ficha de cada medicamento.</div>`);
+  }
+  return out.length ? `<div class="grow">${out.join('')}</div>` : '<div class="s">Escribe peso y talla (y edad y creatinina para la función renal).</div>';
+}
+function dzRefrescar() {
+  const x = dzSelX(), set = (id, f) => { const el = $('#' + id); if (el) el.innerHTML = f(); };
+  if (x) { set('dzRes', () => dzCalcRes(x)); if (x.inf) { const i = Object.assign({}, x.inf, S.dz.ped && x.ped ? x.ped.inf : {}); set('dzInfRes', () => dzInfRes(x.u, i.du, S.dz.ia, S.dz.iv, S.dz.id, S.dz.peso, i)); } }
+  set('dzGotRes', dzGotRes); set('dzGenRes', () => dzInfRes(S.dz.gu, S.dz.gdu, S.dz.ga, S.dz.gv, S.dz.gd, S.dz.peso, null)); set('dzPacRes', dzPacRes);
+}
+function dzElegir(n) {
+  const z = dzEstado(), x = (S.dosis || []).find(e => e.n === n);
+  z.sel = x ? n : null; z.dosis = ''; z.porKg = false; z.id = '';
+  if (x) { z.ca = dzTxt(x.a); z.cv = dzTxt(x.v); z.ia = dzTxt(x.inf?.a); z.iv = dzTxt(x.inf?.v); }
+  render(); window.scrollTo(0, 0);
+}
+
 function vLog() {
   const ops = opsDe(S.fecha).slice().reverse();
   main().innerHTML = volver('Actividad', fechaCorta(S.fecha)) + `<div class="group log">${ops.length ? ops.map(o => `<div class="row"><time>${fmtHora(o.cts)}</time><div class="grow"><div class="t"><b>${esc(o.by)}</b> · ${esc(o.desc || o.t)}</div>${o.sts ? '' : '<div class="s"><span class="tag low">Pendiente de enviar</span></div>'}</div></div>`).join('') : '<div class="empty">Sin actividad este día</div>'}</div>`;
@@ -1583,6 +1812,11 @@ document.addEventListener('click', async ev => {
     case 'rxPick': S.rxSel = b.dataset.id; S.rxQ = ''; S.calc = null; render(); setTimeout(() => $('#rxCant')?.focus(), 30); break;
     case 'rxCambiar': S.rxSel = null; S.calc = null; render(); setTimeout(() => $('#rxQ')?.focus(), 30); break;
     case 'rxAdd': agregarReceta(); break;
+    case 'dzSel': dzElegir(b.dataset.n); break;
+    case 'dzSet': { const z = dzEstado(), k = b.dataset.k, v = b.dataset.v; z[k] = k === 'porKg' ? !!v : k === 'got' ? Number(v) : v; render(); break; }
+    case 'dzPed': { const z = dzEstado(); z.ped = !z.ped; z.dosis = ''; render(); break; }
+    case 'dzUsar': { S.dz.dosis = b.dataset.v; const i = document.querySelector('.dz-n[data-k="dosis"]'); if (i) i.value = b.dataset.v; dzRefrescar(); break; }
+    case 'dzRecargar': S.dosis = null; render(); break;
     case 'rxTerminar': { const c = S.rxCurso; S.rxCurso = null; toast(c ? `Receta${c.ref ? ' N° ' + c.ref : ''} lista · ${pl(c.items.length, 'medicamento')}` : 'Receta lista'); render(); break; }
     case 'rxDel': {
       const r = dia(S.fecha).rx.get(b.dataset.id), it = itemPorId(r.item);
@@ -1722,6 +1956,8 @@ document.addEventListener('input', ev => {
   if (t.classList.contains('qty') && t.closest('.it')) filaEnVivo(t.closest('.it'));
   if (t.id === 'q') { S.q = t.value; const pos = t.selectionStart; render(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); }
   if (t.id === 'rxCant' && S.rxSel) { const el = $('#rxStock'); if (el) el.innerHTML = rxStockHtml(itemPorId(S.rxSel), disponible(S.rxSel, S.turnoRx), t.value); }
+  if (t.id === 'dzQ') { S.dz.q = t.value; const l = $('#dzLista'); if (l) l.innerHTML = dzListaItems(); }
+  if (t.classList.contains('dz-n') || t.classList.contains('dz-sel')) { S.dz[t.dataset.k] = t.value; dzRefrescar(); }
   if (t.id === 'rxQ') { S.rxQ = t.value; const pos = t.selectionStart; render(); const n = $('#rxQ'); n.focus(); n.setSelectionRange(pos, pos); }
 });
 document.addEventListener('keydown', ev => {
