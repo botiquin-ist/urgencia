@@ -440,3 +440,7 @@ table.t td.n,table.t th.n{text-align:right;font-variant-numeric:tabular-nums}
 /* 2.5.3 · fechas de vencimiento del botiquín */
 .ven-tag{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;margin-left:8px}
 .ven-tag svg{width:14px;height:14px}
+.ven-chip{display:inline-flex;align-items:center;gap:4px;margin-top:6px;padding:3px 9px;border-radius:7px;font-size:13px;font-weight:600;background:var(--fill);color:var(--ink2);border:0}
+.ven-chip svg{width:13px;height:13px}
+.ven-chip.tag{font-size:13px}
+.gven{text-align:center;margin:-4px 0 10px}.gven .ven-chip{font-size:15px;padding:6px 14px}

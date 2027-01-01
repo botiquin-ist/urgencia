@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.5.3';
+const VERSION = '2.5.4';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -482,10 +482,17 @@ function avisoVencInicio() {
   const partes = [vencidos && pl(vencidos, 'vencido'), pronto && `${pronto} vence${pronto > 1 ? 'n' : ''} en menos de 30 días`, prox && `${prox} próximo${prox > 1 ? 's' : ''} a vencer`].filter(Boolean).join(' · ');
   return `<div class="alerta ${malo ? 'bad' : 'low'}"><button class="row tap ind" data-act="irVenc"><span class="sq ${malo ? 'red' : 'orange'}">${SVG.cal}</span><div class="grow"><div class="t"><b>Vencimientos del botiquín</b></div><div class="s">${esc(partes)}: ${venc.slice(0, 3).map(v => `${nom(v.it)} (${txtVence(v)})`).join(', ')}${venc.length > 3 ? '…' : ''}</div></div>${SVG.chev}</button></div>`;
 }
+// Botón chico en cada fila del conteo: muestra la fecha o «+ Vencimiento»
+function chipVence(it) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(it.vence || '')) return `<button type="button" class="ven-chip" data-act="venEditar" data-id="${esc(it.id)}">${SVG.cal}+ Vencimiento</button>`;
+  const d = Math.round((parseYmd(it.vence).getTime() - parseYmd(ymd(new Date())).getTime()) / 864e5), [y, m, dd] = it.vence.split('-');
+  const niv = d > 90 ? 'ok' : nivelVence(d);
+  return `<button type="button" class="ven-chip tag ${niv}" data-act="venEditar" data-id="${esc(it.id)}">${SVG.cal}${d < 0 ? 'Vencido ' : 'Vence '}${dd}-${m}-${y.slice(2)}</button>`;
+}
 // Tocar un medicamento → poner o cambiar su fecha de vencimiento
 function venEditar(id) {
   const it = S.cat.find(i => i.id === id); if (!it) return;
-  const pideClave = REMOTE && !S.maestro && !S.venClave;
+  const pideClave = false;   // cualquiera con sesión puede poner la fecha (queda registrado quién)
   const estado = f => { if (!/^\d{4}-\d{2}-\d{2}$/.test(f || '')) return ['low', 'Sin fecha']; const d = Math.round((parseYmd(f).getTime() - parseYmd(ymd(new Date())).getTime()) / 864e5); return d > 90 ? ['ok', 'Vigente'] : [nivelVence(d), txtVence({ dias: d }).replace(/^./, c => c.toUpperCase())]; };
   const e0 = estado(it.vence);
   modal(nom(it), `
@@ -500,11 +507,10 @@ function venEditar(id) {
   $('#veFecha').addEventListener('input', () => { const e = estado($('#veFecha').value); $('#veEst').className = 'tag ' + e[0]; $('#veEst').textContent = e[1]; });
 }
 function venGuardar(it, fecha, pideClave) {
-  const clave = pideClave ? ($('#veClave').value || '').trim() : (S.maestro && S.maestro !== 'demo' ? S.maestro : S.venClave || '');
-  if (pideClave && !clave) { $('#veErr').textContent = 'Escribe la clave de encargado'; return false; }
+  const clave = '';
   (async () => {
     const antes = it.vence; it.vence = fecha; invalidar(); render();
-    try { await api('saveVence', { admin: clave, id: it.id, vence: fecha }); if (pideClave) S.venClave = clave; LS.set('cat', S.cat); toast(fecha ? `${nom(it)}: vence ${fecha.split('-').reverse().join('-')}` : `${nom(it)}: fecha quitada`); }
+    try { await api('saveVence', { id: it.id, vence: fecha }); LS.set('cat', S.cat); toast(fecha ? `${nom(it)}: vence ${fecha.split('-').reverse().join('-')}` : `${nom(it)}: fecha quitada`); }
     catch (e) { it.vence = antes; invalidar(); render(); toast(e.message, 4500); }
   })();
 }
@@ -603,7 +609,7 @@ function vConteo() {
     const fl = S.flash && S.flash.id === it.id && Date.now() < S.flash.hasta ? 'flash' : '';
     grupos.get(g).push(`<div class="row it ${low ? 'low' : ''} ${cerrado ? 'locked' : ''} ${fl}" data-id="${esc(it.id)}">
       <div class="grow"><div class="t">${low ? `<mark>${nom(it)}</mark>` : nom(it)}</div>
-        <div class="s"><span>${esp != null ? `Debería haber ${esp}` : `Stock ideal ${it.stock}`}</span>${est.join('')}</div></div>
+        <div class="s"><span>${esp != null ? `Debería haber ${esp}` : `Stock ideal ${it.stock}`}</span>${est.join('')}</div>${chipVence(it)}</div>
       <div class="ctl">
         ${esp != null && !cerrado ? `<button class="eq ${v === esp ? 'done' : ''}" data-act="eq" data-v="${esp}" aria-label="Coincide: hay ${esp}">Hay ${esp}</button>` : ''}
         <div class="stepper"><button data-act="dec" aria-label="Restar uno">−</button>
@@ -720,6 +726,7 @@ function vGuia() {
       <div class="kind">${grupo(it.pres)} · ${esc(it.pres)}</div>
       <div class="gnm">${nom(it)}</div>
       <div class="gmeta">${it.cod ? `Código ${esc(it.cod)} · ` : ''}Stock ideal ${it.stock}</div>
+      <div class="gven">${chipVence(it)}</div>
       ${esp != null ? `<div class="esp"><small>Debería haber</small><b>${esp}</b></div>` : ''}
       <div class="big-step"><button class="step" data-act="gDec" aria-label="Restar uno">−</button>
         <input class="qty" id="gq" type="text" inputmode="numeric" pattern="[0-9]*" enterkeyhint="next" value="${actual ?? ''}" placeholder="–" aria-label="Cantidad contada">
@@ -959,7 +966,7 @@ function vCatalogo() {
       ${avisoVencInicio()}
       ${gh('Fechas de vencimiento')}
       <div class="group">${lista.map(fila).join('')}</div>
-      ${gf('Toca un medicamento para poner o cambiar su fecha de vencimiento. Rojo: vencido o vence en menos de 30 días. Naranjo: vence en los próximos 3 meses.')}
+      ${gf('Toca un medicamento para poner o cambiar su fecha de vencimiento (también desde Contar). Rojo: vencido o vence en menos de 30 días. Naranjo: vence en los próximos 3 meses.')}
       ${gh('Cambiar la lista')}
       <div class="group tight"><label class="row"><div class="grow t">Clave de encargado</div>${campoClave('admClave')}</label></div>
       <div class="stack" style="margin-top:12px"><button class="btn big" data-act="catUnlock">Agregar, quitar o renombrar medicamentos</button></div>`;
