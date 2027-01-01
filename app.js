@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.4.0';
+const VERSION = '2.4.1';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -299,7 +299,7 @@ async function sincronizar() {
   } catch (e) {
     if (e.code === 'clave' && e.claveUsada !== S.clave) again = true; // se cambió la clave en este equipo mientras viajaba: reintentar con la nueva
     else {
-      if (e.code === 'clave') mostrarLogin('Tu clave cambió. Ingrésala de nuevo.');
+      if (e.code === 'clave') { S.clave = ''; LS.set('clave', ''); mostrarLogin('Tu clave cambió. Ingrésala de nuevo.'); }
       if (e.code === 'bloqueado') mostrarLogin(e.message);
       setSync('error', e.message);
     }
