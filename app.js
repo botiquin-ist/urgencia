@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.5.5';
+const VERSION = '2.5.6';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -607,14 +607,14 @@ function vConteo() {
     const g = grupo(it.pres);
     if (!grupos.has(g)) grupos.set(g, []);
     const fl = S.flash && S.flash.id === it.id && Date.now() < S.flash.hasta ? 'flash' : '';
-    grupos.get(g).push(`<div class="row it ${low ? 'low' : ''} ${cerrado ? 'locked' : ''} ${fl}" data-id="${esc(it.id)}">
+    grupos.get(g).push(`<div class="row it ${low ? 'low' : ''} ${cerrado ? 'locked' : ''} ${fl}" data-id="${esc(it.id)}" data-esp="${esp ?? ''}" data-stock="${it.stock}">
       <div class="grow"><div class="t">${low ? `<mark>${nom(it)}</mark>` : nom(it)}</div>
-        <div class="s"><span>${esp != null ? `Debería haber ${esp}` : `Stock ideal ${it.stock}`}</span>${est.join('')}</div>${chipVence(it)}</div>
+        <div class="s"><span>${esp != null ? `Debería haber ${esp}` : `Stock ideal ${it.stock}`}</span>${est.join('')}</div><div class="cprog">${progresoItem(v, esp, it.stock, campo)}</div>${chipVence(it)}</div>
       <div class="ctl">
         ${esp != null && !cerrado ? `<button class="eq ${v === esp ? 'done' : ''}" data-act="eq" data-v="${esp}" aria-label="Coincide: hay ${esp}">Hay ${esp}</button>` : ''}
-        <div class="stepper"><button data-act="dec" aria-label="Restar uno">−</button>
-          <input class="qty" type="text" inputmode="numeric" pattern="[0-9]*" enterkeyhint="next" value="${v ?? ''}" placeholder="–" ${cerrado ? 'disabled' : ''} aria-label="Cantidad de ${nom(it)}">
-          <button data-act="inc" aria-label="Sumar uno">+</button></div>
+        <div class="disp"><span class="disp-l">Disponible</span><div class="stepper"><button data-act="dec" aria-label="Restar uno">−</button>
+          <input class="qty" type="text" inputmode="numeric" pattern="[0-9]*" enterkeyhint="next" value="${v ?? ''}" placeholder="–" ${cerrado ? 'disabled' : ''} aria-label="Cantidad disponible de ${nom(it)}">
+          <button data-act="inc" aria-label="Sumar uno">+</button></div></div>
       </div></div>`);
   }
   const listas = [...grupos].map(([g, filas]) => `${gh(g)}<div class="group">${filas.join('')}</div>`).join('');
@@ -640,11 +640,35 @@ function vConteo() {
     </div>
     ${listas || '<div class="empty">No hay medicamentos con ese filtro.</div>'}
     ${cerrado || !faltan ? '' : `<div class="stack"><button class="btn big" data-act="cerrar">Cerrar conteo</button></div>`}
-    ${cerrado ? '' : gf('“Hay N” confirma que coincide con lo que debería haber. Si no queda ninguno, escribe 0.')}
+    ${cerrado ? '' : gf('El número es lo que hay disponible ahora en el botiquín: − y + lo ajustan. “Hay N” confirma que coincide con lo que debería haber. Si no queda ninguno, escribe 0.')}
     ${cerrado ? '' : `<div class="cnt-espacio"></div><div class="cnt-barra" id="cntBar">${barraConteoHtml(res)}</div>`}`;
+}
+/* Avance por medicamento: compara lo contado con lo que debería haber (o con el stock ideal si no hay entrega anterior).
+   Ej.: «7 de 10 · faltan 3», «10 de 10 · completo», «12 de 10 · sobran 2». Se actualiza al instante con − / + o al escribir. */
+function progresoItem(v, esp, stock, campo) {
+  if (v === '' || v == null || isNaN(Number(v))) return '';
+  const n = Number(v), meta = esp != null && esp !== '' ? Number(esp) : Number(stock), conEsp = esp != null && esp !== '';
+  if (!conEsp && !meta) return `<span class="tag">Disponible: <b>${n}</b></span>`;
+  if (n < meta) return `<span class="tag ${conEsp ? 'bad' : 'low'}">Disponible <b>${n}</b>&nbsp;de ${meta} · faltan <b>${meta - n}</b></span>`;
+  if (n === meta) return `<span class="tag ok">Disponible <b>${n}</b>&nbsp;de ${meta} · ✓ completo</span>`;
+  return `<span class="tag ${conEsp ? (campo === 'rl' ? 'info' : 'bad') : 'ok'}">Disponible <b>${n}</b>&nbsp;de ${meta} · sobra${n - meta > 1 ? 'n' : ''} <b>${n - meta}</b></span>`;
+}
+// Cantidades tocadas con − / + o escritas que aún no se guardan (se guardan 0,7 s después o al salir del casillero)
+const draftCnt = {};
+function contadosEnVivo(res) {
+  const c = dia(S.fecha).c[S.campo] || {}; let n = res.contados;
+  for (const id in draftCnt) { const saved = c[id]?.v, dr = draftCnt[id]; if (dr !== '' && saved == null) n++; else if (dr === '' && saved != null) n--; }
+  return Math.max(0, Math.min(res.total, n));
+}
+function filaEnVivo(row) {
+  const inp = row.querySelector('.qty'), id = row.dataset.id; if (!inp) return;
+  draftCnt[id] = inp.value.trim();
+  const p = row.querySelector('.cprog'); if (p) p.innerHTML = progresoItem(inp.value.trim(), row.dataset.esp, row.dataset.stock, S.campo);
+  actualizarBarraConteo();
 }
 // Barra fija abajo mientras se cuenta: «12 de 47 contados · quedan 35»
 function barraConteoHtml(res) {
+  res = Object.assign({}, res, { contados: contadosEnVivo(res) });
   const faltan = res.total - res.contados, pct = res.total ? Math.round(res.contados / res.total * 100) : 0;
   return `<div class="cnt-txt"><b>${res.contados} de ${res.total}</b> contados<span class="${faltan ? '' : 'ok-t'}">${faltan ? `quedan <b>${faltan}</b>` : '✓ listos para cerrar'}</span></div><div class="bar"><b style="width:${pct}%"></b></div>`;
 }
@@ -656,12 +680,13 @@ function actualizarBarraConteo() {
 const debounceCnt = {};
 function guardarConteo(id, valor) {
   const campo = S.campo, d = dia(S.fecha);
+  delete draftCnt[id];
   if (d.close[campo]) return toast('El conteo está cerrado. Reábrelo para corregir.');
   const v = String(valor).trim();
   if (v !== '' && !/^\d{1,5}$/.test(v)) { toast('Escribe un número entero'); render(); return; }
   const actual = d.c[campo][id]?.v;
-  if (v === '' && actual == null) return;
-  if (v !== '' && Number(v) === actual) return;
+  if (v === '' && actual == null) return actualizarBarraConteo();
+  if (v !== '' && Number(v) === actual) return actualizarBarraConteo();
   const it = itemPorId(id);
   registrar('count', { k: campo, item: id, val: v === '' ? '' : Number(v), desc: `${CONTEOS[campo].corto}: ${it.nom} = ${v === '' ? '(borrado)' : v}` });
   actualizarBarraConteo();
@@ -701,6 +726,7 @@ function guiaGuardar(valor, desdeInput) {
 function guiaInfo(it, v) {
   const f = filaCompleta(S.fecha, it.id), esp = S.campo === 'rl' ? f.prevEntN : f.entD;
   const out = [];
+  if (v !== '' && v != null) out.push(`<div class="cprog gprog">${progresoItem(v, esp, it.stock, S.campo)}</div>`);
   if (v !== '' && v != null) {
     const n = Number(v), dif = esp == null ? null : n - esp;
     if (dif && S.campo === 'rl' && dif > 0) out.push(`<div class="gwarn info">Repuesto: hay ${dif} más de lo entregado</div>`);
@@ -739,8 +765,9 @@ function vGuia() {
       <div class="gmeta">${it.cod ? `Código ${esc(it.cod)} · ` : ''}Stock ideal ${it.stock}</div>
       <div class="gven">${chipVence(it)}</div>
       ${esp != null ? `<div class="esp"><small>Debería haber</small><b>${esp}</b></div>` : ''}
+      <div class="disp-g">¿Cuántos hay disponibles ahora?</div>
       <div class="big-step"><button class="step" data-act="gDec" aria-label="Restar uno">−</button>
-        <input class="qty" id="gq" type="text" inputmode="numeric" pattern="[0-9]*" enterkeyhint="next" value="${actual ?? ''}" placeholder="–" aria-label="Cantidad contada">
+        <input class="qty" id="gq" type="text" inputmode="numeric" pattern="[0-9]*" enterkeyhint="next" value="${actual ?? ''}" placeholder="–" aria-label="Cantidad disponible ahora">
         <button class="step" data-act="gInc" aria-label="Sumar uno">+</button></div>
       <div class="estado">${html}</div>
       <div class="gbtns">${guiaBotones(esp, actual)}</div>
@@ -1493,7 +1520,7 @@ document.addEventListener('click', async ev => {
     case 'gInc': case 'gDec': { const i = $('#gq'); i.value = Math.max(0, (Number(i.value) || 0) + (act === 'gInc' ? 1 : -1)); guiaEstado(); break; }
 
     case 'entregarDesdeInicio': S.view = 'recetas'; S.turnoRx = b.dataset.t; render(); entregarTurno(); break;
-    case 'campo': S.campo = b.dataset.campo; S.filtro = 'todos'; render(); window.scrollTo(0, 0); break;
+    case 'campo': for (const k in draftCnt) delete draftCnt[k]; S.campo = b.dataset.campo; S.filtro = 'todos'; render(); window.scrollTo(0, 0); break;
     case 'filtro': S.filtro = b.dataset.f; render(); break;
     case 'verDif': S.view = 'conteo'; S.campo = b.dataset.campo; S.guia = null; S.filtro = 'dif'; S.q = ''; render(); window.scrollTo(0, 0); break;
     case 'verItem': {
@@ -1512,6 +1539,7 @@ document.addEventListener('click', async ev => {
       const inp = row.querySelector('.qty'); if (inp.disabled) return;
       const base = inp.value === '' ? 0 : Number(inp.value) || 0;
       inp.value = Math.max(0, base + (act === 'inc' ? 1 : -1));
+      filaEnVivo(row);
       const id = row.dataset.id; clearTimeout(debounceCnt[id]);
       debounceCnt[id] = setTimeout(() => { guardarConteo(id, inp.value); renderSeguro(); }, 700);
       break;
@@ -1654,6 +1682,7 @@ document.addEventListener('change', ev => {
 document.addEventListener('input', ev => {
   const t = ev.target;
   if (t.id === 'gq') guiaEstado();
+  if (t.classList.contains('qty') && t.closest('.it')) filaEnVivo(t.closest('.it'));
   if (t.id === 'q') { S.q = t.value; const pos = t.selectionStart; render(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); }
   if (t.id === 'rxQ') { S.rxQ = t.value; const pos = t.selectionStart; render(); const n = $('#rxQ'); n.focus(); n.setSelectionRange(pos, pos); }
 });

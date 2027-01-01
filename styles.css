@@ -455,3 +455,16 @@ table.t td.n,table.t th.n{text-align:right;font-variant-numeric:tabular-nums}
 .cnt-txt span b{color:var(--ink)}
 .cnt-barra .bar{margin:0}
 body:has(#cntBar) .toast{bottom:calc(var(--tab) + 84px + env(safe-area-inset-bottom))}
+
+/* 2.5.6 · avance por medicamento en el conteo */
+.cprog{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;min-height:0}
+.cprog:empty{display:none}
+.cprog .tag{font-size:14px;padding:3px 9px}
+.cprog .tag b{font-weight:800}
+.cprog .cref{font-size:12px;color:var(--ink2)}
+.tag.info{background:var(--blue-bg);color:var(--blue)}
+.gprog{justify-content:center;margin:0 0 8px}
+.gprog .tag{font-size:16px;padding:5px 12px}
+.disp{display:flex;flex-direction:column;align-items:center;gap:3px}
+.disp-l{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
+.disp-g{text-align:center;font-size:15px;color:var(--ink2);margin:16px 0 -10px}
