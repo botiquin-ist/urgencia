@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.6.2';
+const VERSION = '2.7.0';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -212,13 +212,13 @@ function resumenConteo(fecha, campo) {
    Servidor (Google Apps Script) o modo demostración local
    ===================================================================== */
 async function api(action, payload = {}) {
-  if (!REMOTE) return localApi(action, { user: S.user, ...payload });
+  if (!REMOTE) return localApi(action, { user: S.user, equipo: equipoTxt(), ...payload });
   const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 25000), claveUsada = S.clave;
   try {
     const res = await fetch(API_URL, {
       method: 'POST', redirect: 'follow', signal: ctrl.signal,
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, clave: S.clave, user: S.user, ...payload })
+      body: JSON.stringify({ action, clave: S.clave, user: S.user, equipo: equipoTxt(), ...payload })
     });
     const j = await res.json();
     if (!j.ok) { const e = new Error(j.error || 'Error del servidor'); e.code = j.code; e.claveUsada = claveUsada; throw e; }
@@ -234,10 +234,16 @@ async function localApi(action, p) {
   const db = localDb();
   const ret = x => { LS.set('db', db); return Object.assign({ ok: true, cv: db.cv }, x); };
   switch (action) {
-    case 'hello':
+    case 'abrir': case 'hello': {
+      const d = new Date(); db.ing = db.ing || [];
+      db.ing.unshift({ f: ymd(new Date()), h: d.toTimeString().slice(0, 8), n: p.user, t: action === 'hello' ? 'Entró con su clave' : p.bio ? 'Abrió la app (huella o cara)' : 'Abrió la app', e: p.equipo || '' });
+      db.ing = db.ing.slice(0, 600);
+      if (action === 'abrir') return ret({});
+    }
       if (p.user && !db.personal.includes(p.user)) { db.personal.push(p.user); db.cv++; }
       return ret({ items: db.cat, personal: db.personal });
     case 'catalog': return ret({ items: db.cat, personal: db.personal });
+    case 'getIngresos': return ret({ ingresos: db.ing || [] });
     case 'getConfig': return ret({ cfg: Object.assign({ correos: '', horaReporte: '8:40', alertas: true, fijo: 'correo del maestro', automatico: true, ultimo: '', error: '' }, db.cfg) });
     case 'sync': {
       const ids = new Set(db.ops.map(o => o.id));
@@ -973,6 +979,7 @@ function vMas() {
   if (sub === 'hist') return vHist();
   if (sub === 'cat') return vCatalogo();
   if (sub === 'pers') return vPersonal();
+  if (sub === 'ingresos') return vIngresos();
   if (sub === 'maestro') return vMaestro();
   if (sub === 'ctrl') return vControlados();
   if (sub === 'bio') return vBio();
@@ -998,7 +1005,6 @@ function vMas() {
     ${gh('Encargados')}
     <div class="group">
       ${m('cat', 'green', SVG.pill, 'Medicamentos', `${activos().length} en la lista`)}
-      ${m('pers', 'orange', SVG.people, 'Personal', pl(S.personal.length, 'persona'))}
     </div>
     ${gh('Mi acceso')}
     <div class="group">
@@ -1099,7 +1105,7 @@ function dzFichaHtml(x) {
     dosisHtml = P ? sec(P.no ? '⚠ En niños' : 'Dosis pediátrica', P.txt, P.no ? 'dz-no' : 'dz-pedsec') + verif(P.ver, P.f || x.f)
       : `<div class="row dz-sec dz-no"><div class="grow"><div class="dz-k">Niños</div><div class="dz-v">Sin dosis pediátrica de referencia: consultar al médico.</div></div></div>`;
   } else dosisHtml = x.d.map(([i, t]) => sec(esc(i), t)).join('') + verif(x.ver, x.f);
-  const calc = x.a == null ? '' : z.ped ? (P && P.kg ? dzCalcHtml(x) : '') : dzCalcHtml(x);
+  const calc = x.a == null || x.soloInf ? '' : z.ped ? (P && P.kg ? dzCalcHtml(x) : '') : dzCalcHtml(x);
   const inf = z.ped ? (P && P.inf && x.inf ? dzInfHtml(x) : '') : (x.inf ? dzInfHtml(x) : '');
   return `<div class="dz-top"><button class="btn plain sm dz-volver" data-act="dzSel" data-n="">${SVG.chevL}Todos</button><button class="btn sm dz-nueva" data-act="dzNueva">${SVG.lupa}Borrar y nueva búsqueda</button></div>
     <div class="group"><div class="row"><div class="grow"><div class="t b dz-nom">${esc(x.n)}</div><div class="s">${esc(x.p)}</div><div class="dz-tags">${dzTags(x)}</div></div></div>
@@ -1138,6 +1144,8 @@ function dzCalcRes(x) {
   } else {
     if (x.max1 != null && tot > x.max1 + e) av.push(['bad', `Pasa el máximo por dosis: ${dzM(x.max1, u, du)}`]);
     if (x.maxDia != null && tot > x.maxDia + e) av.push(['bad', `Pasa el máximo de todo el día: ${dzM(x.maxDia, u, du)}`]);
+    if (x.hab1 != null && tot > x.hab1 + e) av.push(['bad', `Sobre la dosis habitual de la ficha (máx ${dzM(x.hab1, u, du)}). Confirma la indicación con el médico${x.habTxt ? ' · ' + x.habTxt : ''}`]);
+    if (x.imMax != null && tot > x.imMax + e && !(x.max1 != null && tot > x.max1 + e)) av.push(['low', `Si es IM (anafilaxia), el máximo es ${dzM(x.imMax, u, du)}`]);
     if (x.maxKg != null && xkg != null && xkg > x.maxKg + e) av.push(['bad', `Pasa ${dzTxt(x.maxKg)} ${u}/kg: para ${dzF(peso, 1)} kg el máximo es ${dzF(Math.min(x.maxKg * peso, x.tope ?? Infinity))} ${u}`]);
     else if (x.tope != null && tot > x.tope + e) av.push(['bad', `Pasa el tope de ${dzM(x.tope, u, du)}`]);
     if (x.min1 != null && tot < x.min1 - e) av.push(['low', `${x.minTxt || 'Bajo la dosis habitual'} (mín ${dzF(x.min1)} ${u})`]);
@@ -1156,7 +1164,7 @@ function dzCalcRes(x) {
     linea = `<div class="dz-big">${dzF(n)} ${uni}</div><div class="s">${dzM(tot, u, du)}${porKg ? ` (${dzTxt(d0)} ${du}/kg × ${dzF(peso, 1)} kg)` : ''}</div>`;
     if (u !== 'comp' && u !== 'puff' && Math.abs(n * 2 - Math.round(n * 2)) > 1e-6) av.push(['low', 'No da un número exacto de comprimidos (mínimo medio comprimido)']);
   }
-  const hayMax = z.ped ? (P.kg || P.tope != null) : (x.max1 != null || x.maxDia != null || x.maxKg != null || x.tope != null);
+  const hayMax = z.ped ? (P.kg || P.tope != null) : (x.max1 != null || x.maxDia != null || x.maxKg != null || x.tope != null || x.hab1 != null);
   const fin = av.length ? dzAlertas(av) : hayMax ? '<div class="dz-alerta ok">Dentro del rango de la fuente</div>' : '<div class="dz-alerta mute">Sin máximo registrado: confirma con la indicación médica</div>';
   return `<div class="grow">${linea}${fin}</div>`;
 }
@@ -1312,13 +1320,53 @@ function vCatalogo() {
     <div class="stack" style="margin-top:16px"><button class="btn big" data-act="catAdd">Agregar medicamento</button>
       <div class="pair"><button class="btn big" data-act="catCancel">Cancelar</button><button class="btn primary big" data-act="catSave">Guardar</button></div></div>`;
 }
+const volverM = (t, sub = '') => `<button class="back" data-act="sub" data-sub="maestro">${SVG.chevL}Administración</button>${lt(t, sub)}`;
 function vPersonal() {
-  main().innerHTML = volver('Personal') + `
+  if (!S.maestro) { S.masSub = 'maestro'; return vMaestro(); }   // solo con la clave maestra
+  main().innerHTML = volverM('Personal', 'Solo con la clave maestra') + `
     <div class="group">${S.personal.map((p, n) => `<div class="row"><span class="av">${esc(iniciales(p))}</span><div class="grow t">${esc(p)}</div><button class="btn sm danger" data-act="persDel" data-n="${n}">Quitar</button></div>`).join('') || '<div class="empty">Sin personal</div>'}</div>
     ${gh('Agregar persona')}
     <div class="group tight"><div class="row"><input class="rin" id="persNew" placeholder="Nombre" style="text-align:left;width:100%"></div></div>
     <div class="stack" style="margin-top:12px"><button class="btn big" data-act="persAdd">Agregar</button></div>
-    ${gf('Las personas se agregan solas al ingresar. Cambiar la lista requiere la clave de encargado.')}`;
+    ${gf('Las personas se agregan solas al ingresar. Esta lista solo se ve y se cambia con la clave maestra.')}`;
+}
+/* ---------- Registro de ingresos (solo maestra) ---------- */
+const ING_PROB = /incorrecta|bloqueado/i;
+function vIngresos() {
+  if (!S.maestro) { S.masSub = 'maestro'; return vMaestro(); }
+  if (!S.ingresos) {
+    main().innerHTML = volverM('Registro de ingresos') + '<div class="group"><div class="empty">Cargando…</div></div>';
+    api('getIngresos', { maestro: S.maestro }).then(r => { S.ingresos = r.ingresos || []; }).catch(e => { S.ingresos = []; toast(e.message, 4000); }).then(() => { if (S.view === 'mas' && S.masSub === 'ingresos') render(); });
+    return;
+  }
+  const hoy = ymd(new Date()), deHoy = S.ingresos.filter(i => i.f === hoy), prob = S.ingresos.filter(i => ING_PROB.test(i.t)).length;
+  const chips = [['', 'Todos'], ['entro', 'Inicios de sesión'], ['prob', `Alertas${prob ? ' (' + prob + ')' : ''}`]];
+  main().innerHTML = volverM('Registro de ingresos', 'Quién entró, qué día y a qué hora') + `
+    <div class="group tight"><div class="row"><div class="grow"><div class="t">Hoy</div><div class="s">${pl(deHoy.length, 'ingreso')} · ${pl(new Set(deHoy.map(i => i.n.toLowerCase())).size, 'persona')}</div></div><button class="btn sm" data-act="ingAct">Actualizar</button></div></div>
+    <div class="search" style="margin:14px 0 10px">${SVG.lupa}<input id="ingQ" type="search" placeholder="Buscar por nombre" value="${esc(S.ingQ || '')}" autocomplete="off"></div>
+    <div class="opts scroll dz-chips">${chips.map(([k, t]) => `<button class="${(S.ingF || '') === k ? 'on' : ''}" data-act="ingF" data-v="${k}">${t}</button>`).join('')}</div>
+    <div id="ingLista">${ingLista()}</div>
+    ${gf('Se anota cada vez que alguien entra con su clave, abre la app (a lo más una vez cada 30 min), se equivoca de clave o entra a esta administración. Se guardan los últimos 600 aquí; el historial completo queda en la hoja «Ingresos» del servidor.')}`;
+}
+function ingLista() {
+  const q = normNombre(S.ingQ || ''), f = S.ingF || '';
+  const l = (S.ingresos || []).filter(i => (!q || normNombre(i.n).includes(q)) && (!f || (f === 'prob' ? ING_PROB.test(i.t) : /^Entró/.test(i.t))));
+  if (!l.length) return '<div class="group"><div class="empty">Sin ingresos registrados</div></div>';
+  const dias = {}; l.forEach(i => (dias[i.f] = dias[i.f] || []).push(i));
+  const hoy = ymd(new Date());
+  return Object.entries(dias).map(([d, xs]) => gh(esc((d === hoy ? 'Hoy · ' : '') + new Date(d + 'T12:00').toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))) +
+    `<div class="group">${xs.map(i => `<div class="row"><div class="ing-h">${esc(i.h.slice(0, 5))}</div><span class="av">${esc(iniciales(i.n))}</span><div class="grow"><div class="t">${esc(i.n)}</div><div class="s">${esc(i.t)}${i.e ? ' · ' + esc(i.e) : ''}</div></div>${ING_PROB.test(i.t) ? '<span class="tag bad">Alerta</span>' : ''}</div>`).join('')}</div>`).join('');
+}
+function equipoTxt() {
+  const u = navigator.userAgent;
+  const so = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Macintosh/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows' : 'Otro equipo';
+  return so + (esInstalada() ? ' · app instalada' : ' · navegador');
+}
+function avisarApertura(bio) {   // anota «abrió la app» a lo más una vez cada 30 min por equipo
+  if (!S.user || (REMOTE && !S.clave)) return;
+  const ult = Number(LS.get('ultAbrir', 0)); if (Date.now() - ult < 30 * 60000) return;
+  LS.set('ultAbrir', Date.now());
+  api('abrir', { bio: !!bio }).catch(() => {});
 }
 function vMaestro() {
   const clave = `<div class="group tight"><label class="row"><div class="grow t">Clave maestra</div>${campoClave('mClave')}</label></div>`;
@@ -1332,7 +1380,14 @@ function vMaestro() {
   }
   const c = S.mcfg || {};
   const campo = (id, t, ph) => `<label class="row"><div class="grow t">${t}</div><input id="${id}" class="rin" placeholder="${ph}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>`;
+  const mm = (k, color, icon, t, s) => filaMenu('sub', `data-sub="${k}"`, color, icon, t, s);
   main().innerHTML = volver('Administración maestra', 'Solo tú ves esta sección') + `
+    ${gh('Registro y personal')}
+    <div class="group">
+      ${mm('ingresos', 'indigo', SVG.list, 'Registro de ingresos', 'Quién entró, qué día y a qué hora')}
+      ${mm('pers', 'orange', SVG.people, 'Personal', pl(S.personal.length, 'persona'))}
+    </div>
+    <div style="height:22px"></div>
     ${gh('Reporte diario automático')}
     <div class="group tight">
       <div class="row"><div class="grow"><div class="t">Se envía siempre a</div><div class="s">${esc(c.fijo || '')}</div></div><span class="tag ok">Fijo</span></div>
@@ -1669,7 +1724,7 @@ function mostrarBloqueo() {
       <button class="btn primary big" id="bioBtn">${SVG.finger}<span>Entrar con huella o cara</span></button>
       <button class="btn big" id="bioClave" style="margin-top:10px">Usar la clave</button><p class="err" id="bioErr"></p></div>`;
     document.body.appendChild(el);
-    $('#bioBtn').onclick = async () => { if (await bioVerificar()) el.remove(); else $('#bioErr').textContent = 'No se pudo verificar. Intenta otra vez o usa la clave.'; };
+    $('#bioBtn').onclick = async () => { if (await bioVerificar()) { el.remove(); avisarApertura(true); } else $('#bioErr').textContent = 'No se pudo verificar. Intenta otra vez o usa la clave.'; };
     $('#bioClave').onclick = () => { el.remove(); S.clave = ''; LS.set('clave', ''); mostrarLogin(); };
   }
   setTimeout(() => $('#bioBtn')?.click(), 300);
@@ -1889,15 +1944,14 @@ document.addEventListener('click', async ev => {
       const lista = S.personal.slice();
       if (act === 'persDel') lista.splice(+b.dataset.n, 1);
       else { const v = $('#persNew').value.trim().replace(/\s+/g, ' '); if (v.length < 2) return toast('Escribe el nombre'); lista.push(v); }
-      pedirClave(act === 'persDel' ? 'Quitar persona' : 'Agregar persona', async clave => {
-        try { await api('savePersonal', { admin: clave, personal: lista }); await cargarCatalogo(); toast('Personal actualizado'); render(); } catch (e) { toast(e.message, 4000); }
-      });
+      if (!S.maestro) { S.masSub = 'maestro'; render(); break; }
+      try { await api('savePersonal', { maestro: S.maestro, personal: lista }); await cargarCatalogo(); toast('Personal actualizado'); render(); } catch (e) { toast(e.message, 4000); }
       break;
     }
     case 'mEntrar': {
       const clave = ($('#mClave').value || '').trim();
       if (REMOTE && !clave) return toast('Escribe la clave maestra');
-      try { S.mcfg = (await api('getConfig', { maestro: clave })).cfg; S.maestro = clave || 'demo'; S.musers = (await api('getUsuarios', { maestro: S.maestro })).usuarios; render(); } catch (e) { toast(e.message, 4000); }
+      try { S.mcfg = (await api('getConfig', { maestro: clave, entrada: true })).cfg; S.maestro = clave || 'demo'; S.ingresos = null; S.musers = (await api('getUsuarios', { maestro: S.maestro })).usuarios; render(); } catch (e) { toast(e.message, 4000); }
       break;
     }
     case 'recibirAntes': recibirAntes(); break;
@@ -1925,7 +1979,9 @@ document.addEventListener('click', async ev => {
       break;
     }
     case 'mReset': try { await api('restablecerClave', { maestro: S.maestro, nombre: b.dataset.n }); S.musers = (await api('getUsuarios', { maestro: S.maestro })).usuarios; toast('Vuelve a la clave inicial'); render(); } catch (e) { toast(e.message, 4000); } break;
-    case 'mSalir': S.maestro = null; S.mcfg = null; S.ctrl = null; S.masSub = null; render(); break;
+    case 'mSalir': S.maestro = null; S.mcfg = null; S.ctrl = null; S.ingresos = null; S.masSub = null; render(); break;
+    case 'ingAct': S.ingresos = null; render(); break;
+    case 'ingF': S.ingF = b.dataset.v; { const l = $('#ingLista'); if (l) l.innerHTML = ingLista(); } document.querySelectorAll('[data-act=ingF]').forEach(x => x.classList.toggle('on', x === b)); break;
     case 'ctrlEntrar': {
       const clave = ($('#cClave').value || '').trim();
       if (REMOTE && !clave) return toast('Escribe la clave maestra');
@@ -1985,6 +2041,7 @@ document.addEventListener('input', ev => {
   if (t.classList.contains('qty') && t.closest('.it')) filaEnVivo(t.closest('.it'));
   if (t.id === 'q') { S.q = t.value; const pos = t.selectionStart; render(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); }
   if (t.id === 'rxCant' && S.rxSel) { const el = $('#rxStock'); if (el) el.innerHTML = rxStockHtml(itemPorId(S.rxSel), disponible(S.rxSel, S.turnoRx), t.value); }
+  if (t.id === 'ingQ') { S.ingQ = t.value; const l = $('#ingLista'); if (l) l.innerHTML = ingLista(); }
   if (t.id === 'dzQ') { S.dz.q = t.value; const l = $('#dzLista'); if (l) l.innerHTML = dzListaItems(); }
   if (t.classList.contains('dz-n') || t.classList.contains('dz-sel')) { S.dz[t.dataset.k] = t.value; dzRefrescar(); }
   if (t.id === 'rxQ') { S.rxQ = t.value; const pos = t.selectionStart; render(); const n = $('#rxQ'); n.focus(); n.setSelectionRange(pos, pos); }
@@ -2038,7 +2095,7 @@ $('#loginBtn').onclick = async () => {
   const prev = { user: S.user, clave: S.clave };
   S.user = name; if (REMOTE) S.clave = clave || (name.toLowerCase() === String(prev.user).toLowerCase() ? S.clave : '');
   try {
-    const r = await api('hello');
+    const r = await api('hello'); LS.set('ultAbrir', Date.now());
     LS.set('user', S.user); LS.set('clave', S.clave);
     S.personal = r.personal || []; LS.set('personal', S.personal);
     if (r.items?.length) { S.cat = r.items; LS.set('cat', S.cat); }
@@ -2087,9 +2144,9 @@ document.title = CFG.titulo;
 $('#demoBanner').hidden = REMOTE;
 setSync(REMOTE ? 'idle' : 'demo');
 render();
-if (!S.user || (REMOTE && !S.clave)) mostrarLogin(); else { programarSync(0); if (LS.get('bio', null)) mostrarBloqueo(); }
+if (!S.user || (REMOTE && !S.clave)) mostrarLogin(); else { programarSync(0); if (LS.get('bio', null)) mostrarBloqueo(); else avisarApertura(false); }
 setInterval(() => { if (document.visibilityState === 'visible') programarSync(0); }, 15000);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { vigilarTurno(); programarSync(0); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { vigilarTurno(); programarSync(0); if (!$('#bioLock') && $('#login').hidden) avisarApertura(false); } });
 
 /* Cambio de turno automático a las 08:00 y 20:00, aunque la app quede abierta */
 let turnoKey = (t => t.fecha + t.turno)(turnoActual());

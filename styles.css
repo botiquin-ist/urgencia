@@ -526,3 +526,6 @@ body:has(#cntBar) .toast{bottom:calc(var(--tab) + 84px + env(safe-area-inset-bot
 /* 2.6.2 · gramos / mg / mcg */
 .dz-uni{min-width:180px}
 .dz-kg{margin:10px 0 0;width:100%}
+
+/* 2.7.0 · registro de ingresos */
+.ing-h{font-variant-numeric:tabular-nums;font-weight:600;min-width:46px;color:var(--ink2)}
