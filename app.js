@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.3.0';
+const VERSION = '2.4.0';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -97,6 +97,11 @@ const fmtQ = q => (Number.isInteger(q) ? String(q) : String(+q.toFixed(2)).repla
 const CAMBIO_DIA = '08:00', CAMBIO_NOCHE = '20:00';
 LS.del('cambioDia'); LS.del('cambioNoche'); // versiones anteriores permitían cambiarlo por equipo
 function turnoActual(d = new Date()) {
+  const o = LS.get('adelanto', null);   // turno recibido antes de la hora
+  if (o && d.getTime() < o.hasta) return { fecha: o.fecha, turno: o.turno, antes: o.desde };
+  return turnoReal(d);
+}
+function turnoReal(d = new Date()) {
   const mins = d.getHours() * 60 + d.getMinutes();
   const a = hm(CAMBIO_DIA), b = hm(CAMBIO_NOCHE);
   if (mins < a) { const y = new Date(d); y.setDate(y.getDate() - 1); return { fecha: ymd(y), turno: 'N' }; }
@@ -245,7 +250,16 @@ async function localApi(action, p) {
     case 'saveCatalog': db.cat = p.items; db.cv++; return ret({});
     case 'savePersonal': db.personal = p.personal; db.cv++; return ret({});
     case 'saveConfig': db.cfg = p.cfg; db.cv++; return ret({});
-    case 'saveClaves': return ret({});
+    case 'saveClaves': return ret({ avisados: 0 });
+    case 'saveClaveEquipo': return ret({ avisados: 0 });
+    case 'cambiarMiClave': return ret({});
+    case 'restablecerClave': return ret({});
+    case 'recuperar': return ret({ msg: 'En modo demostración no se envían correos.' });
+    case 'getRecuperacion': return ret({ correo: (db.recup || {})[p.user] || '' });
+    case 'saveRecuperacion': db.recup = db.recup || {}; db.recup[p.user] = p.correo; return ret({ correo: p.correo });
+    case 'getUsuarios': return ret({ usuarios: db.personal.map(n => ({ nombre: n, acceso: '', correo: (db.recup || {})[n] || '', bloqueado: (db.bloq || []).includes(n) })) });
+    case 'bloquear': db.bloq = (db.bloq || []).filter(x => x !== p.nombre); if (p.bloquear) db.bloq.push(p.nombre); return ret({});
+    case 'sendSemanal': return ret({ msg: 'En modo demostración no se envían correos.' });
     case 'sendReport': return ret({ msg: 'En modo demostración no se envían correos.' });
   }
   throw new Error('Acción desconocida');
@@ -285,7 +299,8 @@ async function sincronizar() {
   } catch (e) {
     if (e.code === 'clave' && e.claveUsada !== S.clave) again = true; // se cambió la clave en este equipo mientras viajaba: reintentar con la nueva
     else {
-      if (e.code === 'clave') mostrarLogin('La clave del equipo cambió. Ingrésala de nuevo.');
+      if (e.code === 'clave') mostrarLogin('Tu clave cambió. Ingrésala de nuevo.');
+      if (e.code === 'bloqueado') mostrarLogin(e.message);
       setSync('error', e.message);
     }
   } finally {
@@ -345,7 +360,9 @@ const SVG = {
   box: sv('0 0 20 20', '<path d="M3 6.5 10 3l7 3.5v7L10 17l-7-3.5z"/><path d="M3 6.5 10 10l7-3.5M10 10v7"/>', `${ST} stroke-width="1.6"`),
   cloud: sv('0 0 20 20', '<path d="M6 15.5h8.5a3.5 3.5 0 0 0 .3-7A5 5 0 0 0 5 9.5a3 3 0 0 0 1 6z"/>', `${ST} stroke-width="1.7"`),
   lock: sv('0 0 20 20', '<rect x="4" y="9" width="12" height="8.5" rx="2"/><path d="M6.8 9V6.5a3.2 3.2 0 0 1 6.4 0V9"/>', `${ST} stroke-width="1.7"`),
-  play: sv('0 0 20 20', '<path d="M6.5 4.5v11l9-5.5z"/>', `${ST} stroke-width="1.7"`)
+  play: sv('0 0 20 20', '<path d="M6.5 4.5v11l9-5.5z"/>', `${ST} stroke-width="1.7"`),
+  finger: sv('0 0 20 20', '<path d="M5.5 8.5a4.5 4.5 0 0 1 9 0v2.5"/><path d="M8 17c.6-1.6 1-3.6 1-6V9.5a1 1 0 0 1 2 0V11c0 2.2-.3 4.2-1 6"/><path d="M3.5 11.5V8.5a6.5 6.5 0 0 1 11.7-3.9M14.5 13.5c-.2 1.3-.6 2.5-1 3.5M12.2 9.8V11"/>', `${ST} stroke-width="1.6"`),
+  down: sv('0 0 20 20', '<path d="M10 3v10M5.5 9 10 13.5 14.5 9"/><path d="M4 16.5h12"/>', `${ST} stroke-width="1.8"`)
 };
 const lt = (t, sub = '', extra = '') => `<header class="lt"><div><h1>${t}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${extra}</header>`;
 const gh = (t, extra = '') => `<div class="gh"><span>${t}</span>${extra ? `<span class="spacer"></span>${extra}` : ''}</div>`;
@@ -441,6 +458,38 @@ function avisoDescuadre(fecha, campo, res, max = 6) {
       <span>Corresponde al ${turno}${resp ? ' · ' + esc(resp) : ''}. ${cerrado ? 'Ya se avisó por correo.' : 'Vuelve a contar antes de cerrar.'}</span></div></div>
     ${filas}${mas}</section>`;
 }
+function porVencer(dias = 30) {
+  const hoy = parseYmd(ymd(new Date())).getTime();
+  return activos().filter(i => /^\d{4}-\d{2}-\d{2}$/.test(i.vence || '')).map(it => ({ it, dias: Math.round((parseYmd(it.vence).getTime() - hoy) / 864e5) }))
+    .filter(v => v.dias <= dias).sort((a, b) => a.dias - b.dias);
+}
+const txtVence = v => v.dias < 0 ? 'vencido' : v.dias === 0 ? 'vence hoy' : `en ${pl(v.dias, 'día')}`;
+function siguienteTurno() {
+  const t = turnoReal();
+  if (t.turno === 'L') return { fecha: t.fecha, turno: 'N', hasta: parseYmd(t.fecha).getTime() + hm(CAMBIO_NOCHE) * 6e4 };
+  const f = addDays(t.fecha, 1);
+  return { fecha: f, turno: 'L', hasta: parseYmd(f).getTime() + hm(CAMBIO_DIA) * 6e4 };
+}
+function recibirAntes() {
+  const sg = siguienteTurno(), ahora = fmtHora(Date.now());
+  modal(`Recibir el ${TURNOS[sg.turno]} ahora`, `<p class="turno-cambio ${sg.turno === 'L' ? 'dia' : 'noche'}">${sg.turno === 'L' ? SVG.sol : SVG.luna}<span>Son las ${ahora}</span></p>
+    <p>El ${TURNOS[sg.turno]} empieza a las ${sg.turno === 'L' ? CAMBIO_DIA : CAMBIO_NOCHE}. Si ya llegó quien recibe, puedes empezar ahora: la app pasa al turno siguiente y se cuenta de inmediato.</p>`,
+    [{ label: 'Cancelar' }, { label: 'Recibir ahora', cls: 'primary', fn: () => {
+      LS.set('adelanto', { fecha: sg.fecha, turno: sg.turno, hasta: sg.hasta, desde: Date.now() });
+      turnoKey = sg.fecha + sg.turno;
+      setTimeout(() => {
+        S.fecha = sg.fecha; S.campo = sg.turno === 'L' ? 'rl' : 'rn'; S.turnoRx = sg.turno; S.filtro = 'todos'; S.q = '';
+        invalidar(); programarSync(50);
+        if (dia(S.fecha).close[S.campo]) { S.view = 'inicio'; render(); toast(`${TURNOS[sg.turno]} iniciado`); }
+        else { S.view = 'conteo'; LS.set('view', 'conteo'); iniciarGuia(); toast(`${TURNOS[sg.turno]} iniciado. Cuenta lo que recibes.`, 3000); }
+      });
+    } }]);
+}
+function deshacerAntes() {
+  LS.del('adelanto'); const t = turnoReal(); turnoKey = t.fecha + t.turno;
+  S.fecha = t.fecha; S.campo = t.turno === 'L' ? 'rl' : 'rn'; S.turnoRx = t.turno; invalidar(); render(); programarSync(50);
+  toast(`De vuelta en el ${TURNOS[t.turno]}`);
+}
 function vInicio() {
   const t = turnoVista(), campo = t === 'L' ? 'rl' : 'rn', d = dia(S.fecha);
   const res = resumenConteo(S.fecha, campo), rxT = [...d.rx.values()].filter(x => x.turno === t);
@@ -468,9 +517,13 @@ function vInicio() {
         entregado ? `Entregado a las ${fmtHora(d.close[t].ts)} por ${esc(primerNombre(d.close[t].by))}` : 'Al terminar, cierra el turno',
         entregado ? 'data-act="ir" data-v="resumen"' : `data-act="entregarDesdeInicio" data-t="${t}"`)}
     </div>
-    ${bajo.length ? `${gh('Avisos')}<div class="group">
+    ${S.fecha === turnoActual().fecha ? (turnoActual().antes
+      ? `<div class="group"><div class="row"><span class="sq ${t === 'L' ? 'orange' : 'indigo'}">${t === 'L' ? SVG.sol : SVG.luna}</span><div class="grow"><div class="t">${TURNOS[t]} recibido antes</div><div class="s">Desde las ${fmtHora(turnoActual().antes)}</div></div><button class="btn sm" data-act="deshacerAntes">Deshacer</button></div></div>`
+      : (() => { const sg = siguienteTurno(); return `<div class="group">${filaMenu('recibirAntes', '', sg.turno === 'L' ? 'orange' : 'indigo', sg.turno === 'L' ? SVG.sol : SVG.luna, `Recibir el ${TURNOS[sg.turno]} ahora`, `Si llegó quien recibe antes de las ${sg.turno === 'L' ? CAMBIO_DIA : CAMBIO_NOCHE}`)}</div>`; })()) : ''}
+    ${(() => { const venc = porVencer(); return bajo.length || venc.length ? `${gh('Avisos')}<div class="group">
+      ${venc.length ? filaMenu('sub', 'data-sub="cat"', venc[0].dias < 0 ? 'red' : 'orange', SVG.cal, venc[0].dias < 0 ? `${pl(venc.filter(v => v.dias < 0).length, 'medicamento vencido', 'medicamentos vencidos')}` : `${pl(venc.length, 'medicamento')} por vencer`, venc.slice(0, 3).map(v => `${nom(v.it)} (${txtVence(v)})`).join(', ') + (venc.length > 3 ? '…' : '')) : ''}
       ${bajo.length ? filaMenu('ir', 'data-v="resumen"', 'yellow', SVG.box, `Reponer ${pl(bajo.length, 'medicamento')}`, bajo.slice(0, 3).map(x => nom(x.it)).join(', ') + (bajo.length > 3 ? '…' : '')) : ''}
-    </div>` : ''}`;
+    </div>` : ''; })()}`;
 }
 function irA(v, campo, t) {
   S.view = v; if (campo) S.campo = campo; if (t) S.turnoRx = t; S.guia = null; LS.set('view', v); render(); window.scrollTo(0, 0);
@@ -799,6 +852,10 @@ function vMas() {
   if (sub === 'cat') return vCatalogo();
   if (sub === 'pers') return vPersonal();
   if (sub === 'maestro') return vMaestro();
+  if (sub === 'bio') return vBio();
+  if (sub === 'recup') return vRecup();
+  if (sub === 'clave') return vClave();
+  if (sub === 'instalar') { S.masSub = null; instalarApp(); }
   if (sub === 'ajustes') return vAjustes();
   const m = (k, color, icon, t, s) => filaMenu('sub', `data-sub="${k}"`, color, icon, t, s);
   main().innerHTML = `
@@ -817,7 +874,14 @@ function vMas() {
       ${m('cat', 'green', SVG.pill, 'Medicamentos', `${activos().length} en la lista`)}
       ${m('pers', 'orange', SVG.people, 'Personal', pl(S.personal.length, 'persona'))}
     </div>
-    <div class="group">${m('maestro', 'indigo', SVG.lock, 'Administración maestra', S.maestro ? 'Abierta en este equipo' : 'Reporte diario, correos y claves')}</div>
+    ${gh('Mi acceso')}
+    <div class="group">
+      ${m('bio', 'green', SVG.finger, 'Entrar con huella o cara', LS.get('bio', null) ? 'Activado en este equipo' : 'Opcional, para no escribir la clave')}
+      ${m('recup', 'blue', SVG.mail, 'Correo para recuperar la clave', 'Opcional, por si la olvidas')}
+      ${m('clave', 'gray', SVG.lock, 'Cambiar mi clave', 'Solo la tuya, no la de los demás')}
+      ${esInstalada() ? '' : m('instalar', 'teal', SVG.down, 'Instalar en el celular', 'Queda como app con ícono')}
+    </div>
+    <div class="group">${m('maestro', 'indigo', SVG.lock, 'Administración maestra', S.maestro ? 'Abierta en este equipo' : 'Reporte, correos, claves y personal')}</div>
     <div class="group">${m('ajustes', 'gray', SVG.gear, 'Ajustes', REMOTE ? 'Horario de turnos y conexión' : 'Modo demostración')}</div>
     <p class="gf" style="text-align:center">Botiquín Urgencia ${VERSION}</p>`;
 }
@@ -843,8 +907,8 @@ function vCatalogo() {
     main().innerHTML = volver('Medicamentos', `${activos().length} en la lista`) + `
       <div class="group tight"><label class="row"><div class="grow t">Clave de encargado</div><input id="admClave" type="password" class="rin" placeholder="Requerida" autocomplete="off"></label></div>
       <div class="stack" style="margin-top:12px"><button class="btn primary big" data-act="catUnlock">Editar lista</button></div>
-      <div class="tw"><table class="t"><thead><tr><th>Código</th><th>Medicamento</th><th>Pres.</th><th class="n">Stock</th></tr></thead><tbody>
-      ${S.cat.map(i => `<tr style="${i.act === false ? 'opacity:.4' : ''}"><td>${esc(i.cod)}</td><td>${nom(i)}</td><td>${esc(i.pres)}</td><td class="n">${i.stock}</td></tr>`).join('')}</tbody></table></div>`;
+      <div class="tw"><table class="t"><thead><tr><th>Código</th><th>Medicamento</th><th>Pres.</th><th class="n">Stock</th><th>Vence</th></tr></thead><tbody>
+      ${S.cat.map(i => { const v = i.vence ? porVencer(99999).find(x => x.it.id === i.id) : null; return `<tr style="${i.act === false ? 'opacity:.4' : ''}"><td>${esc(i.cod)}</td><td>${nom(i)}</td><td>${esc(i.pres)}</td><td class="n">${i.stock}</td><td class="${v && v.dias < 0 ? 'bad-t' : v && v.dias <= 30 ? 'low-t' : ''}">${i.vence ? esc(i.vence.split('-').reverse().join('-')) : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
     return;
   }
   const ed = S.catEdit.items;
@@ -854,10 +918,11 @@ function vCatalogo() {
       <input class="c-nom" data-k="nom" value="${esc(i.nom)}" placeholder="Nombre" aria-label="Nombre">
       <select data-k="pres" aria-label="Presentación">${PRESENTACIONES.map(p => `<option ${p === i.pres ? 'selected' : ''}>${p}</option>`).join('')}</select>
       <input data-k="stock" value="${i.stock}" inputmode="numeric" placeholder="Stock" aria-label="Stock ideal">
+      <input class="c-venc" data-k="vence" type="date" value="${esc(i.vence || '')}" aria-label="Fecha de vencimiento" title="Vencimiento (opcional)">
       <button class="btn sm" data-act="catUp" title="Subir" aria-label="Subir">↑</button>
       <button class="btn sm ${i.act === false ? '' : 'danger'}" data-act="catAct" title="${i.act === false ? 'Activar' : 'Desactivar'}" aria-label="${i.act === false ? 'Activar' : 'Desactivar'}">${i.act === false ? '↺' : '✕'}</button>
     </div>`).join('')}</div>
-    ${gf('✕ oculta un medicamento sin borrar su historial. ↑ cambia el orden.')}
+    ${gf('✕ oculta un medicamento sin borrar su historial. ↑ cambia el orden. La fecha es el vencimiento más próximo (opcional): avisa 30 días antes.')}
     <div class="stack" style="margin-top:16px"><button class="btn big" data-act="catAdd">Agregar medicamento</button>
       <div class="pair"><button class="btn big" data-act="catCancel">Cancelar</button><button class="btn primary big" data-act="catSave">Guardar</button></div></div>`;
 }
@@ -865,7 +930,7 @@ function vPersonal() {
   main().innerHTML = volver('Personal') + `
     <div class="group">${S.personal.map((p, n) => `<div class="row"><span class="av">${esc(iniciales(p))}</span><div class="grow t">${esc(p)}</div><button class="btn sm danger" data-act="persDel" data-n="${n}">Quitar</button></div>`).join('') || '<div class="empty">Sin personal</div>'}</div>
     ${gh('Agregar persona')}
-    <div class="group tight"><div class="row"><input class="rin" id="persNew" placeholder="Nombre y apellido" style="text-align:left;width:100%"></div></div>
+    <div class="group tight"><div class="row"><input class="rin" id="persNew" placeholder="Nombre" style="text-align:left;width:100%"></div></div>
     <div class="stack" style="margin-top:12px"><button class="btn big" data-act="persAdd">Agregar</button></div>
     ${gf('Las personas se agregan solas al ingresar. Cambiar la lista requiere la clave de encargado.')}`;
 }
@@ -889,18 +954,108 @@ function vMaestro() {
         <span class="mini"><select id="cfgHora" aria-label="Hora del reporte">${['7', '8', '8:40', '9', '10', '12', '18', '21'].map(h => `<option value="${h}" ${String(c.horaReporte || '8:40') === h ? 'selected' : ''}>${pad(+h.split(':')[0])}:${h.split(':')[1] || '00'}</option>`).join('')}</select></span></label>
       <label class="row"><div class="grow"><div class="t">Alerta de descuadre</div><div class="s">Al cerrar un conteo con diferencias, indica el turno responsable</div></div>
         <input type="checkbox" class="switch" id="cfgAlerta" ${c.alertas === false ? '' : 'checked'}></label>
+      <label class="row"><div class="grow"><div class="t">Resumen semanal</div><div class="s">Lunes ~9:00: descuadres por responsable y vencimientos${c.ultimoSemanal ? ' · Último: ' + esc(c.ultimoSemanal) : ''}</div></div>
+        <input type="checkbox" class="switch" id="cfgSemanal" ${c.semanal === false ? '' : 'checked'}></label>
       <div class="row"><div class="grow"><div class="t">Estado</div><div class="s">${c.automatico ? 'Programado todos los días' : 'Se programa en la próxima conexión'}${c.ultimo ? ' · Último: ' + esc(c.ultimo) : ''}</div>${c.error ? `<div class="s" style="color:var(--red)">Error: ${esc(c.error)}</div>` : ''}</div></div>
     </div>
     ${gh('Otros correos (opcional)')}
     <div class="group tight"><div class="row"><input class="rin" id="cfgCorreos" value="${esc(c.correos || '')}" placeholder="correo@ejemplo.cl, otro@ejemplo.cl" style="text-align:left;width:100%" inputmode="email" autocomplete="off" aria-label="Otros correos"></div></div>
     ${gf('Reciben también el reporte y las alertas. Separa varios con coma.')}
-    <div class="stack" style="margin-top:12px"><button class="btn primary big" data-act="cfgSave">Guardar</button><button class="btn big" data-act="reporteAhora">Enviar reporte de este día ahora</button></div>
+    <div class="stack" style="margin-top:12px"><button class="btn primary big" data-act="cfgSave">Guardar</button><button class="btn big" data-act="reporteAhora">Enviar reporte de este día ahora</button><button class="btn big" data-act="semanalAhora">Enviar resumen semanal ahora</button></div>
+    <div style="height:22px"></div>
+    ${gh('Personal y accesos')}
+    <div class="group">${(S.musers || []).map(u => `<div class="row"><span class="av ${u.bloqueado ? 'none' : ''}">${esc(iniciales(u.nombre))}</span><div class="grow"><div class="t">${esc(u.nombre)}${u.bloqueado ? ' <span class="tag bad">Bloqueado</span>' : ''}${u.propia ? ' <span class="tag mute">Clave propia</span>' : ''}</div><div class="s">${u.acceso ? 'Último acceso ' + esc(u.acceso.slice(8, 10) + '-' + u.acceso.slice(5, 7) + ' ' + u.acceso.slice(11)) : 'Sin accesos registrados'}${u.correo ? ' · ' + esc(u.correo) : ''}</div></div>
+      ${u.propia ? `<button class="btn sm" data-act="mReset" data-n="${esc(u.nombre)}" title="Volver a la clave inicial">Restablecer</button>` : ''}
+      <button class="btn sm ${u.bloqueado ? '' : 'danger'}" data-act="mBloq" data-n="${esc(u.nombre)}" data-b="${u.bloqueado ? '' : '1'}">${u.bloqueado ? 'Desbloquear' : 'Bloquear'}</button></div>`).join('') || '<div class="empty">Sin personal</div>'}</div>
+    ${gf('Bloquear impide entrar con ese nombre. «Restablecer» devuelve a esa persona a la clave inicial. El correo es el que cada uno dejó para recuperar su clave.')}
     <div style="height:22px"></div>
     ${gh('Claves')}
-    <div class="group tight">${campo('clvEquipo', 'Clave del equipo', 'Dejar igual')}${campo('clvAdmin', 'Clave de encargado', 'Dejar igual')}${campo('clvMaestra', 'Clave maestra', 'Dejar igual')}</div>
-    ${gf('Escribe solo las que quieras cambiar. Equipo: todo el personal (mín. 4). Encargado: medicamentos y personal (mín. 6). Maestra: solo tú (mín. 8).')}
+    <div class="group tight">${campo('clvEquipo', 'Clave inicial', 'Dejar igual')}${campo('clvAdmin', 'Clave de encargado', 'Dejar igual')}${campo('clvMaestra', 'Clave maestra', 'Dejar igual')}</div>
+    ${gf('Escribe solo las que quieras cambiar. Inicial: la que usa cada persona nueva hasta poner la suya (mín. 4). Encargado: medicamentos y personal (mín. 6). Maestra: solo tú (mín. 8).')}
     <div class="stack" style="margin-top:12px"><button class="btn big" data-act="clvSave">Guardar claves</button><button class="btn big" data-act="mSalir">Cerrar administración maestra</button></div>
     ${REMOTE ? '' : gf('En modo demostración no se envían correos ni se usan claves.')}`;
+}
+/* ---------- Cambiar mi clave (cada persona la suya) ---------- */
+function vClave() {
+  main().innerHTML = volver('Cambiar mi clave', esc(S.user)) + `
+    <div class="group tight">
+      <label class="row"><div class="grow t">Nueva clave</div><input id="nvClave" type="password" class="rin" placeholder="Mínimo 4 caracteres" autocomplete="new-password"></label>
+      <label class="row"><div class="grow t">Repetir</div><input id="nvClave2" type="password" class="rin" placeholder="Igual a la anterior" autocomplete="new-password"></label>
+    </div>
+    ${gf('Cambia solo tu clave. La de los demás sigue igual. Si la olvidas, toca «¿Olvidaste la clave?» al entrar y te llegará una nueva al correo que registres.')}
+    <div class="stack" style="margin-top:12px"><button class="btn primary big" data-act="nvGuardar">Guardar mi clave</button></div>
+    ${REMOTE ? '' : gf('En modo demostración no se usan claves.')}`;
+  setTimeout(() => $('#nvClave')?.focus(), 50);
+}
+/* ---------- Correo de recuperación (opcional) ---------- */
+async function vRecup() {
+  if (S.recup == null) {
+    main().innerHTML = volver('Correo para recuperar la clave') + '<div class="group"><div class="empty">Cargando…</div></div>';
+    try { S.recup = (await api('getRecuperacion')).correo || ''; } catch (e) { S.recup = ''; toast(e.message); }
+    if (S.view === 'mas' && S.masSub === 'recup') vRecup();
+    return;
+  }
+  main().innerHTML = volver('Correo para recuperar la clave') + `
+    <div class="group tight"><div class="row"><input class="rin" id="rcCorreo" type="email" value="${esc(S.recup)}" placeholder="tucorreo@ejemplo.cl" style="text-align:left;width:100%" inputmode="email" autocomplete="email" aria-label="Tu correo"></div></div>
+    ${gf(`Opcional. Si olvidas tu clave, toca «¿Olvidaste la clave?» al entrar y te llegará una clave nueva a este correo. Queda a nombre de <b>${esc(S.user)}</b>.`)}
+    <div class="stack" style="margin-top:12px"><button class="btn primary big" data-act="rcGuardar">Guardar</button>${S.recup ? '<button class="btn big danger" data-act="rcQuitar">Quitar mi correo</button>' : ''}</div>`;
+}
+/* ---------- Huella o cara (WebAuthn del propio equipo) ---------- */
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+async function bioDisponible() {
+  try { return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch { return false; }
+}
+async function vBio() {
+  const on = LS.get('bio', null), ok = await bioDisponible();
+  if (S.view !== 'mas' || S.masSub !== 'bio') return;
+  main().innerHTML = volver('Entrar con huella o cara') + `
+    <div class="group tight"><div class="row"><span class="sq ${on ? 'green' : 'gray'}">${SVG.finger}</span><div class="grow"><div class="t">${on ? 'Activado en este equipo' : 'Desactivado'}</div><div class="s">${ok ? 'Al abrir la app se pide tu huella o cara en vez de la clave' : 'Este equipo o navegador no tiene huella ni reconocimiento facial disponible'}</div></div></div></div>
+    ${gf('Es opcional. La huella no sale del celular: solo confirma que eres tú. Si falla, siempre puedes entrar con la clave del equipo.')}
+    <div class="stack" style="margin-top:12px">${on ? '<button class="btn big danger" data-act="bioOff">Desactivar</button>' : `<button class="btn primary big" data-act="bioOn" ${ok ? '' : 'disabled'}>Activar huella o cara</button>`}</div>`;
+}
+async function bioActivar() {
+  try {
+    const cred = await navigator.credentials.create({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: CFG.titulo },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: S.user || 'usuario', displayName: S.user || 'Usuario' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }, timeout: 60000
+    } });
+    LS.set('bio', { id: b64u(cred.rawId), user: S.user }); toast('Huella o cara activada'); render();
+  } catch (e) { toast(e.name === 'NotAllowedError' ? 'Se canceló' : 'No se pudo activar: ' + e.message, 4000); }
+}
+async function bioVerificar() {
+  const b = LS.get('bio', null); if (!b) return true;
+  try {
+    await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), allowCredentials: [{ type: 'public-key', id: unb64u(b.id) }], userVerification: 'required', timeout: 60000 } });
+    return true;
+  } catch { return false; }
+}
+function mostrarBloqueo() {
+  let el = $('#bioLock');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'bioLock'; el.className = 'login';
+    el.innerHTML = `<div class="login-card"><img src="assets/ist-logo.png" alt="IST" class="login-logo"><h1>Botiquín</h1><p class="muted">Hola, ${esc(primerNombre(S.user))}</p>
+      <button class="btn primary big" id="bioBtn">${SVG.finger}<span>Entrar con huella o cara</span></button>
+      <button class="btn big" id="bioClave" style="margin-top:10px">Usar la clave</button><p class="err" id="bioErr"></p></div>`;
+    document.body.appendChild(el);
+    $('#bioBtn').onclick = async () => { if (await bioVerificar()) el.remove(); else $('#bioErr').textContent = 'No se pudo verificar. Intenta otra vez o usa la clave.'; };
+    $('#bioClave').onclick = () => { el.remove(); S.clave = ''; LS.set('clave', ''); mostrarLogin(); };
+  }
+  setTimeout(() => $('#bioBtn')?.click(), 300);
+}
+/* ---------- Instalar como app ---------- */
+let pedidoInstalar = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); pedidoInstalar = e; });
+const esInstalada = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+async function instalarApp() {
+  if (pedidoInstalar) { pedidoInstalar.prompt(); const r = await pedidoInstalar.userChoice.catch(() => ({})); pedidoInstalar = null; if (r.outcome === 'accepted') toast('Instalada'); render(); return; }
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  modal('Instalar en el celular', ios
+    ? '<p>En Safari:</p><ul><li>Toca <b>Compartir</b> (el cuadrado con la flecha hacia arriba).</li><li>Elige <b>Agregar a pantalla de inicio</b>.</li><li>Toca <b>Agregar</b>.</li></ul>'
+    : '<p>En Chrome:</p><ul><li>Toca el menú <b>⋮</b> arriba a la derecha.</li><li>Elige <b>Instalar app</b> o <b>Agregar a pantalla principal</b>.</li></ul>', [{ label: 'Listo', cls: 'primary' }]);
+  render();
 }
 function vAjustes() {
   main().innerHTML = volver('Ajustes') + `
@@ -1065,7 +1220,7 @@ document.addEventListener('click', async ev => {
     case 'csv': exportarCsv(); break;
     case 'print': window.print(); break;
     case 'sub': if (b.dataset.sub === 'planilla') { S.view = 'planilla'; render(); window.scrollTo(0, 0); break; }
-      S.masSub = b.dataset.sub || null; if (S.masSub === 'hist') S.days = null; render(); window.scrollTo(0, 0); break;
+      S.masSub = b.dataset.sub || null; if (S.masSub === 'hist') S.days = null; if (S.masSub === 'recup') S.recup = null; render(); window.scrollTo(0, 0); break;
     case 'irDia': cambiarFecha(b.dataset.f); S.view = 'resumen'; S.masSub = null; render(); break;
     case 'salir': mostrarLogin(); break;
     case 'catUnlock': {
@@ -1079,7 +1234,7 @@ document.addEventListener('click', async ev => {
     case 'catAct': { const it = S.catEdit.items[+b.closest('.cat-ed').dataset.n]; if (it.nuevo) S.catEdit.items.splice(S.catEdit.items.indexOf(it), 1); else it.act = it.act === false; render(); break; }
     case 'catSave': {
       const items = S.catEdit.items.filter(i => i.nom.trim()).map(i => {
-        const it = { id: i.id, cod: String(i.cod).trim(), nom: i.nom.trim().toUpperCase(), pres: i.pres, stock: Math.max(0, parseInt(i.stock, 10) || 0), act: i.act !== false };
+        const it = { id: i.id, cod: String(i.cod).trim(), nom: i.nom.trim().toUpperCase(), pres: i.pres, stock: Math.max(0, parseInt(i.stock, 10) || 0), act: i.act !== false, vence: /^\d{4}-\d{2}-\d{2}$/.test(i.vence || '') ? i.vence : '' };
         if (!it.id) it.id = it.cod && !S.cat.some(x => x.id === it.cod) ? it.cod : 'X-' + uid().slice(-6).toUpperCase();
         return it;
       });
@@ -1089,7 +1244,7 @@ document.addEventListener('click', async ev => {
     case 'persDel': case 'persAdd': {
       const lista = S.personal.slice();
       if (act === 'persDel') lista.splice(+b.dataset.n, 1);
-      else { const v = $('#persNew').value.trim().replace(/\s+/g, ' '); if (v.length < 3) return toast('Escribe nombre y apellido'); lista.push(v); }
+      else { const v = $('#persNew').value.trim().replace(/\s+/g, ' '); if (v.length < 2) return toast('Escribe el nombre'); lista.push(v); }
       pedirClave(act === 'persDel' ? 'Quitar persona' : 'Agregar persona', async clave => {
         try { await api('savePersonal', { admin: clave, personal: lista }); await cargarCatalogo(); toast('Personal actualizado'); render(); } catch (e) { toast(e.message, 4000); }
       });
@@ -1098,12 +1253,37 @@ document.addEventListener('click', async ev => {
     case 'mEntrar': {
       const clave = ($('#mClave').value || '').trim();
       if (REMOTE && !clave) return toast('Escribe la clave maestra');
-      try { S.mcfg = (await api('getConfig', { maestro: clave })).cfg; S.maestro = clave || 'demo'; render(); } catch (e) { toast(e.message, 4000); }
+      try { S.mcfg = (await api('getConfig', { maestro: clave })).cfg; S.maestro = clave || 'demo'; S.musers = (await api('getUsuarios', { maestro: S.maestro })).usuarios; render(); } catch (e) { toast(e.message, 4000); }
       break;
     }
+    case 'recibirAntes': recibirAntes(); break;
+    case 'deshacerAntes': deshacerAntes(); break;
+    case 'semanalAhora': try { const r = await api('sendSemanal', { maestro: S.maestro }); toast(r.msg || 'Enviado', 4000); } catch (e) { toast(e.message, 4000); } break;
+    case 'mBloq': try { await api('bloquear', { maestro: S.maestro, nombre: b.dataset.n, bloquear: !!b.dataset.b }); S.musers = (await api('getUsuarios', { maestro: S.maestro })).usuarios; toast(b.dataset.b ? 'Bloqueado' : 'Desbloqueado'); render(); } catch (e) { toast(e.message, 4000); } break;
+    case 'bioOn': bioActivar(); break;
+    case 'bioOff': LS.del('bio'); toast('Huella o cara desactivada'); render(); break;
+    case 'rcGuardar': case 'rcQuitar': {
+      const correo = act === 'rcQuitar' ? '' : $('#rcCorreo').value.trim();
+      if (act === 'rcGuardar' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(correo)) return toast('Escribe un correo válido');
+      try { S.recup = (await api('saveRecuperacion', { correo })).correo || ''; toast(correo ? 'Correo guardado' : 'Correo quitado'); render(); } catch (e) { toast(e.message, 4000); }
+      break;
+    }
+    case 'nvGuardar': {
+      const nueva = $('#nvClave').value.trim(), rep2 = $('#nvClave2').value.trim();
+      if (nueva.length < 4) return toast('La clave debe tener al menos 4 caracteres');
+      if (nueva !== rep2) return toast('Las dos claves no coinciden');
+      if (!REMOTE) return toast('En modo demostración no se usan claves');
+      try {
+        await api('cambiarMiClave', { nueva }); S.clave = nueva; LS.set('clave', nueva);
+        modal('Clave cambiada', `<p>Desde ahora entras como <b>${esc(S.user)}</b> con tu nueva clave.</p><p>Si la olvidas, toca «¿Olvidaste la clave?» al entrar.${S.recup ? '' : ' Para eso, registra tu correo en Más → Correo para recuperar la clave.'}</p>`, [{ label: 'Listo', cls: 'primary' }]);
+        S.masSub = null; render();
+      } catch (e) { toast(e.message, 4000); }
+      break;
+    }
+    case 'mReset': try { await api('restablecerClave', { maestro: S.maestro, nombre: b.dataset.n }); S.musers = (await api('getUsuarios', { maestro: S.maestro })).usuarios; toast('Vuelve a la clave inicial'); render(); } catch (e) { toast(e.message, 4000); } break;
     case 'mSalir': S.maestro = null; S.mcfg = null; S.masSub = null; render(); break;
     case 'cfgSave': {
-      const cfg = { correos: $('#cfgCorreos').value.trim(), horaReporte: $('#cfgHora').value, alertas: $('#cfgAlerta').checked };
+      const cfg = { correos: $('#cfgCorreos').value.trim(), horaReporte: $('#cfgHora').value, alertas: $('#cfgAlerta').checked, semanal: $('#cfgSemanal').checked };
       const malos = cfg.correos.split(/[,;\s]+/).filter(Boolean).filter(c => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(c));
       if (malos.length) return toast('Correo no válido: ' + malos[0], 4000);
       try { await api('saveConfig', { maestro: S.maestro, cfg }); S.mcfg = (await api('getConfig', { maestro: S.maestro })).cfg; toast('Guardado'); render(); } catch (e) { toast(e.message, 4000); }
@@ -1117,10 +1297,9 @@ document.addEventListener('click', async ev => {
       if (nuevaMaestra && nuevaMaestra.length < 8) return toast('La clave maestra debe tener al menos 8 caracteres', 4000);
       if (!REMOTE) return toast('En modo demostración no se usan claves');
       try {
-        await api('saveClaves', { maestro: S.maestro, equipo, nuevaAdmin, nuevaMaestra });
-        if (equipo) { S.clave = equipo; LS.set('clave', equipo); }
+        const rr = await api('saveClaves', { maestro: S.maestro, equipo, nuevaAdmin, nuevaMaestra });
         if (nuevaMaestra) S.maestro = nuevaMaestra;
-        const txt = [equipo && `Equipo: <b>${esc(equipo)}</b> (entrégala al personal; los demás equipos la pedirán al conectarse)`, nuevaAdmin && `Encargado: <b>${esc(nuevaAdmin)}</b>`, nuevaMaestra && 'Maestra: cambiada (guárdala bien)'].filter(Boolean).map(t => `<p>${t}</p>`).join('');
+        const txt = [equipo && `Inicial: <b>${esc(equipo)}</b> (quienes aún no tienen clave propia la pedirán al conectarse${rr.avisados ? `; se envió a ${pl(rr.avisados, 'correo')} registrado${rr.avisados > 1 ? 's' : ''}` : ''})`, nuevaAdmin && `Encargado: <b>${esc(nuevaAdmin)}</b>`, nuevaMaestra && 'Maestra: cambiada (guárdala bien)'].filter(Boolean).map(t => `<p>${t}</p>`).join('');
         modal('Claves actualizadas', txt, [{ label: 'Listo', cls: 'primary' }]);
         render();
       } catch (e) { toast(e.message, 4000); }
@@ -1182,16 +1361,19 @@ function mostrarLogin(msg = '') {
   $('#loginSub').textContent = CFG.subtitulo || '';
   $('#loginName').value = S.user || '';
   $('#loginClaveWrap').hidden = !REMOTE;
+  $('#loginClave').value = ''; $('#loginClave').placeholder = S.clave ? 'Guardada en este equipo' : 'Primera vez: la clave inicial';
+  $('#olvide').hidden = !REMOTE;
   $('#loginNames').innerHTML = S.personal.map(p => `<option value="${esc(p)}">`).join('');
   $('#loginErr').textContent = msg;
   setTimeout(() => $('#loginName').focus(), 50);
 }
 $('#loginBtn').onclick = async () => {
   const name = $('#loginName').value.trim().replace(/\s+/g, ' '), clave = $('#loginClave').value.trim();
-  if (name.length < 3) { $('#loginErr').textContent = 'Escribe tu nombre y apellido'; return; }
+  if (name.length < 2) { $('#loginErr').textContent = 'Escribe tu nombre'; return; }
+  if (REMOTE && !clave && (!S.clave || name.toLowerCase() !== String(S.user).toLowerCase())) { $('#loginErr').textContent = 'Escribe tu clave'; return; }
   const btn = $('#loginBtn'); btn.disabled = true; btn.textContent = 'Entrando…';
   const prev = { user: S.user, clave: S.clave };
-  S.user = name; if (REMOTE) S.clave = clave || S.clave;
+  S.user = name; if (REMOTE) S.clave = clave || (name.toLowerCase() === String(prev.user).toLowerCase() ? S.clave : '');
   try {
     const r = await api('hello');
     LS.set('user', S.user); LS.set('clave', S.clave);
@@ -1201,8 +1383,20 @@ $('#loginBtn').onclick = async () => {
     $('#login').hidden = true; invalidar(); render(); programarSync(0);
   } catch (e) {
     Object.assign(S, prev);
-    $('#loginErr').textContent = e.code === 'clave' ? 'Clave del equipo incorrecta' : e.message;
+    $('#loginErr').textContent = e.code === 'clave' ? 'Clave incorrecta. ¿La olvidaste? Toca abajo.' : e.message;
   } finally { btn.disabled = false; btn.textContent = 'Entrar'; }
+};
+
+$('#olvide').onclick = () => {
+  modal('¿Olvidaste la clave?', `<p>Escribe el correo que registraste en la app (Más → Correo para recuperar la clave). Te llegará una clave nueva al instante.</p>
+    <label class="fld"><span>Tu correo</span><input id="olvCorreo" type="email" inputmode="email" autocomplete="email" placeholder="tucorreo@ejemplo.cl"></label>
+    <p class="muted" style="font-size:14px">Si nunca registraste un correo, pide al administrador que restablezca tu clave.</p>`,
+    [{ label: 'Cancelar' }, { label: 'Enviarme una clave nueva', cls: 'primary', fn: () => {
+      const correo = ($('#olvCorreo').value || '').trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(correo)) { toast('Escribe un correo válido'); return false; }
+      api('recuperar', { correo, user: $('#loginName').value.trim() }).then(r => { $('#loginErr').textContent = ''; modal('Recuperar clave', `<p>${esc(r.msg)}</p>`, [{ label: 'Listo', cls: 'primary' }]); }).catch(e => toast(e.message, 4000));
+    } }]);
+  setTimeout(() => $('#olvCorreo')?.focus(), 50);
 };
 
 /* ---------- Ejemplo (planilla en papel 10/12/2026) ---------- */
@@ -1230,7 +1424,7 @@ document.title = CFG.titulo;
 $('#demoBanner').hidden = REMOTE;
 setSync(REMOTE ? 'idle' : 'demo');
 render();
-if (!S.user || (REMOTE && !S.clave)) mostrarLogin(); else programarSync(0);
+if (!S.user || (REMOTE && !S.clave)) mostrarLogin(); else { programarSync(0); if (LS.get('bio', null)) mostrarBloqueo(); }
 setInterval(() => { if (document.visibilityState === 'visible') programarSync(0); }, 15000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { vigilarTurno(); programarSync(0); } });
 

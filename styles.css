@@ -391,3 +391,10 @@ table.t td.n,table.t th.n{text-align:right;font-variant-numeric:tabular-nums}
 .turno-cambio{display:flex;align-items:center;gap:10px;font-size:17px!important;font-weight:600}
 .turno-cambio svg{width:28px;height:28px}
 .turno-cambio.dia svg{color:var(--orange)} .turno-cambio.noche svg{color:#5856d6}
+
+/* ---------- 2.4: olvidé la clave, huella, vencimientos ---------- */
+.linkbtn{display:block;margin:16px auto 0;color:var(--tint);font-size:15px;font-weight:600;background:none;padding:8px}
+#bioBtn{display:flex;align-items:center;justify-content:center;gap:10px}
+#bioBtn svg{width:24px;height:24px}
+.cat-ed{grid-template-columns:96px 1fr 98px 70px 140px 34px 34px}
+@media (max-width:620px){.cat-ed{grid-template-columns:1fr 1fr 70px 34px 34px}.cat-ed .c-venc{grid-column:1/-1}}
