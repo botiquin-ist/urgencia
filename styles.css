@@ -468,3 +468,11 @@ body:has(#cntBar) .toast{bottom:calc(var(--tab) + 84px + env(safe-area-inset-bot
 .disp{display:flex;flex-direction:column;align-items:center;gap:3px}
 .disp-l{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
 .disp-g{text-align:center;font-size:15px;color:var(--ink2);margin:16px 0 -10px}
+
+/* 2.5.7 · recetas descuentan del stock */
+.rx-stock .t{font-size:16px}
+.rx-stock .t b{font-size:18px}
+.rx-stock .s{margin-top:4px}
+.ahora{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px}
+.ahora .tag{font-size:14px;padding:3px 9px}
+.ahora small{font-size:12px;color:var(--ink2)}

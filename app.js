@@ -4,7 +4,7 @@
    Datos: registro de movimientos (solo se agregan, nunca se sobrescriben),
    así varias personas pueden trabajar a la vez desde distintos equipos.
    ===================================================================== */
-const VERSION = '2.5.6';
+const VERSION = '2.5.7';
 const CFG = Object.assign({ api: '', titulo: 'Botiquín Urgencia', subtitulo: '', cambioDia: '08:00', cambioNoche: '20:00' }, window.BOTIQUIN || {});
 
 /* ---------- Catálogo inicial (planilla en papel) ---------- */
@@ -604,12 +604,13 @@ function vConteo() {
     if (v != null && dif) est.push(campo === 'rl' && dif > 0 ? `<span class="info-t">Repuesto ${sign(dif)}</span>` : `<span class="bad-t">Descuadre ${sign(dif)}</span>`);
     else if (v != null && esp != null) est.push('<span class="ok-t">Cuadra</span>');
     if (low) est.push(`<span class="low-t">Bajo stock</span>`);
+    const rxT = campo === 'rl' ? f.rxL : f.rxN, ahora = v != null && rxT ? v - rxT : null;
     const g = grupo(it.pres);
     if (!grupos.has(g)) grupos.set(g, []);
     const fl = S.flash && S.flash.id === it.id && Date.now() < S.flash.hasta ? 'flash' : '';
     grupos.get(g).push(`<div class="row it ${low ? 'low' : ''} ${cerrado ? 'locked' : ''} ${fl}" data-id="${esc(it.id)}" data-esp="${esp ?? ''}" data-stock="${it.stock}">
       <div class="grow"><div class="t">${low ? `<mark>${nom(it)}</mark>` : nom(it)}</div>
-        <div class="s"><span>${esp != null ? `Debería haber ${esp}` : `Stock ideal ${it.stock}`}</span>${est.join('')}</div><div class="cprog">${progresoItem(v, esp, it.stock, campo)}</div>${chipVence(it)}</div>
+        <div class="s"><span>${esp != null ? `Debería haber ${esp}` : `Stock ideal ${it.stock}`}</span>${est.join('')}</div><div class="cprog">${progresoItem(v, esp, it.stock, campo)}</div>${ahora != null ? `<div class="ahora"><span class="tag ${ahora < 0 ? 'bad' : ahora < it.stock ? 'low' : 'ok'}">Stock ahora <b>${ahora}</b></span><small>${v} al recibir − ${rxT} en recetas</small></div>` : ''}${chipVence(it)}</div>
       <div class="ctl">
         ${esp != null && !cerrado ? `<button class="eq ${v === esp ? 'done' : ''}" data-act="eq" data-v="${esp}" aria-label="Coincide: hay ${esp}">Hay ${esp}</button>` : ''}
         <div class="disp"><span class="disp-l">Disponible</span><div class="stepper"><button data-act="dec" aria-label="Restar uno">−</button>
@@ -800,6 +801,7 @@ function vRecetas() {
     ${calculadoraHtml(sel)}
     <div class="group tight">
       <label class="row"><div class="grow t">Cantidad</div><input class="rin" id="rxCant" type="text" inputmode="numeric" value="${S.calc?.total ?? ''}" placeholder="0" aria-label="Cantidad a entregar"><span class="muted">${unidad(sel.pres)}</span></label>
+      <div class="row rx-stock" id="rxStock">${rxStockHtml(sel, disp, S.calc?.total)}</div>
       <label class="row"><div class="grow t">N° de receta</div><input class="rin" id="rxRef" type="text" placeholder="Opcional" aria-label="Número de receta o atención"></label>
     </div>
     ${S.calc?.usada ? gf(`Indicación: ${esc(calcTexto(S.calc, sel))}`) : ''}
@@ -816,6 +818,16 @@ function vRecetas() {
       return `<div class="row rx"><div class="grow"><div class="t">${nom(it)}</div><div class="s">${fmtHora(r.ts)} · ${esc(primerNombre(r.by))}${r.ind ? ' · ' + esc(r.ind) : ''}${r.ref ? ' · N° ' + esc(r.ref) : ''}</div></div><span class="q">×${r.q}</span>${cerrado ? '' : `<button class="x" data-act="rxDel" data-id="${esc(r.id)}" aria-label="Eliminar receta">${SVG.x}</button>`}</div>`;
     }).join('') : '<div class="empty">Aún no hay recetas en este turno</div>'}</div>
     ${cerrado ? '' : `<div class="stack"><button class="btn big" data-act="entregar">Entregar el ${TURNOS[t]}</button></div>`}`;
+}
+// Stock en vivo al hacer una receta: «Disponible ahora 10 → quedarán 7»
+function rxStockHtml(it, disp, cant) {
+  const q = Number(String(cant ?? '').replace(',', '.')), u = unidad(it.pres);
+  if (disp == null) return `<div class="grow s">Sin conteo de este turno: cuenta primero para que la receta descuente del stock.</div>`;
+  if (!(q > 0)) return `<div class="grow"><div class="t">Disponible ahora: <b>${disp}</b> ${esc(u)}</div><div class="s">Al agregar la receta se descuenta sola del stock.</div></div>`;
+  const queda = disp - q;
+  const cls = queda < 0 ? 'bad' : queda < it.stock ? 'low' : 'ok';
+  const nota = queda < 0 ? `No alcanza: faltan ${-queda}` : queda < it.stock ? `Quedará bajo el stock ideal (${it.stock})` : 'Stock suficiente';
+  return `<div class="grow"><div class="t">Disponible <b>${disp}</b> − receta <b>${q}</b> = quedarán <b class="${cls}-t">${Math.max(queda, 0)}</b> ${esc(u)}</div><div class="s"><span class="tag ${cls}">${nota}</span></div></div>`;
 }
 function disponible(id, turno) {
   const f = dia(S.fecha).m[id]; if (!f) return null;
@@ -1487,7 +1499,9 @@ function agregarReceta() {
   const ind = S.calc?.usada ? calcTexto(S.calc, sel) : '';
   const go = () => {
     registrar('rx', { k: S.turnoRx, item: sel.id, val: q, ref, ind, desc: `Receta ${TURNOS[S.turnoRx]}: ${sel.nom} x${q}${ind ? ' (' + ind + ')' : ''}${ref ? ' N° ' + ref : ''}` });
-    S.rxSel = null; S.rxQ = ''; S.calc = null; toast(`Receta agregada: ${lindo(sel.nom)} ×${q}`); render();
+    S.rxSel = null; S.rxQ = ''; S.calc = null;
+    const quedan = disponible(sel.id, S.turnoRx);
+    toast(`Receta agregada: ${lindo(sel.nom)} ×${q}${quedan != null ? ` · quedan ${quedan}` : ''}`, 3500); render();
   };
   if (disp != null && q > disp) modal('No alcanza', `<p>Según el conteo hay <b>${disp}</b> de ${nom(sel)} y vas a registrar <b>${q}</b>.</p>`, [{ label: 'Corregir' }, { label: 'Registrar igual', cls: 'danger', fn: go }]);
   else go();
@@ -1550,7 +1564,8 @@ document.addEventListener('click', async ev => {
     case 'rxAdd': agregarReceta(); break;
     case 'rxDel': {
       const r = dia(S.fecha).rx.get(b.dataset.id), it = itemPorId(r.item);
-      modal('Eliminar receta', `<p>¿Eliminar ${nom(it)} ×${r.q}? Quedará anotado en la actividad.</p>`, [{ label: 'Cancelar' }, { label: 'Eliminar', cls: 'danger fill', fn: () => { registrar('rxdel', { ref: r.id, k: r.turno, item: r.item, desc: `Elimina receta ${it.nom} x${r.q}` }); render(); } }]);
+      const antes = disponible(r.item, r.turno);
+      modal('Eliminar receta', `<p>¿Eliminar ${nom(it)} ×${r.q}? ${antes != null ? `Las ${r.q} unidades vuelven al stock (quedarán ${antes + r.q}).` : ''} Quedará anotado en la actividad.</p>`, [{ label: 'Cancelar' }, { label: 'Eliminar', cls: 'danger fill', fn: () => { registrar('rxdel', { ref: r.id, k: r.turno, item: r.item, desc: `Elimina receta ${it.nom} x${r.q}` }); const q = disponible(r.item, r.turno); toast(`Receta eliminada · vuelven ${r.q}${q != null ? ` · quedan ${q}` : ''}`, 3500); render(); } }]);
       break;
     }
     case 'entregar': entregarTurno(); break;
@@ -1684,6 +1699,7 @@ document.addEventListener('input', ev => {
   if (t.id === 'gq') guiaEstado();
   if (t.classList.contains('qty') && t.closest('.it')) filaEnVivo(t.closest('.it'));
   if (t.id === 'q') { S.q = t.value; const pos = t.selectionStart; render(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); }
+  if (t.id === 'rxCant' && S.rxSel) { const el = $('#rxStock'); if (el) el.innerHTML = rxStockHtml(itemPorId(S.rxSel), disponible(S.rxSel, S.turnoRx), t.value); }
   if (t.id === 'rxQ') { S.rxQ = t.value; const pos = t.selectionStart; render(); const n = $('#rxQ'); n.focus(); n.setSelectionRange(pos, pos); }
 });
 document.addEventListener('keydown', ev => {
